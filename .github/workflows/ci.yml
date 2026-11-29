@@ -1,0 +1,103 @@
+name: Project checks
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  python:
+    runs-on: ubuntu-24.04
+    services:
+      postgres:
+        image: postgres:16-bookworm
+        env:
+          POSTGRES_PASSWORD: temporary-ci-password
+        ports: ["5432:5432"]
+        options: --health-cmd pg_isready --health-interval 5s --health-retries 12
+    env:
+      AGENTCLUSTER_TEST_DSN: postgresql://postgres:temporary-ci-password@127.0.0.1/postgres
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install uv
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/bin/pip" install uv==0.13.10
+          echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
+      - name: Install the locked environment
+        run: uv sync --locked --extra controller
+      - name: Check formatting, lint, types and tests
+        run: |
+          uv run --locked ruff format --check .
+          uv run --locked ruff check .
+          uv run --locked --extra controller mypy
+          uv run --locked --extra controller pytest
+      - name: Build and import the installed wheel
+        run: |
+          uv build --wheel
+          UV_PROJECT_ENVIRONMENT="$RUNNER_TEMP/wheel-env" uv sync --locked --no-dev --no-install-project
+          uv pip install --no-index --python "$RUNNER_TEMP/wheel-env/bin/python" dist/*.whl
+          "$RUNNER_TEMP/wheel-env/bin/python" -I -c 'from agentcluster.protocol.v1 import Heartbeat; print(Heartbeat.model_json_schema()["title"])'
+          "$RUNNER_TEMP/wheel-env/bin/agentcluster-discover" --workspace "$RUNNER_TEMP" |
+            "$RUNNER_TEMP/wheel-env/bin/python" -I -c 'import sys; from agentcluster.discovery import DiscoveryReport; DiscoveryReport.model_validate_json(sys.stdin.buffer.read())'
+
+  dependency-audit:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install uv
+        run: |
+          python3 -m venv "$RUNNER_TEMP/uv"
+          "$RUNNER_TEMP/uv/bin/pip" install uv==0.13.10
+          echo "$RUNNER_TEMP/uv/bin" >> "$GITHUB_PATH"
+      - name: Audit locked dependencies for known vulnerabilities
+        run: |
+          uv export --locked --all-extras --all-groups --no-emit-project --format requirements.txt --quiet --output-file "$RUNNER_TEMP/requirements.txt"
+          uvx pip-audit==2.10.1 --requirement "$RUNNER_TEMP/requirements.txt" --require-hashes --disable-pip --progress-spinner off
+
+  windows-discovery:
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - uses: actions/setup-python@a309ff8b426b58ec0e2a45f0f869d46889d02405 # v6.2.0
+        with:
+          python-version: "3.12"
+      - name: Test native discovery
+        run: |
+          python -m pip install uv==0.13.10
+          python -m uv sync --locked
+          python -m uv run --locked agentcluster-discover --workspace .
+          python -m uv run --locked pytest tests/test_discovery.py::test_native_discovery
+
+  ansible:
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          persist-credentials: false
+      - name: Install Ubuntu's Ansible tooling
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y ansible-core
+      - name: Check the example inventory and playbooks
+        working-directory: ansible
+        env:
+          ANSIBLE_CONFIG: ./ansible.cfg
+          ANSIBLE_INVENTORY_ANY_UNPARSED_IS_FAILED: "true"
+        run: |
+          /usr/bin/ansible-inventory -i inventories/example/hosts.yml --graph
+          /usr/bin/ansible-inventory -i inventories/example/hosts.yml --list |
+            python3 -c 'import json, sys; assert json.load(sys.stdin)["cluster"]["hosts"], "empty example cluster"'
+          for playbook in playbooks/*.yml; do
+            /usr/bin/ansible-playbook -i inventories/example/hosts.yml --syntax-check "$playbook"
+          done
