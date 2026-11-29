@@ -1,0 +1,26 @@
+---
+- name: Validate before changing nodes
+  ansible.builtin.import_playbook: preflight.yml
+
+- name: Install Ubuntu node baseline
+  hosts: cluster
+  become: true
+  serial: 1
+  any_errors_fatal: true
+  tasks:
+    - name: Install common operational packages
+      ansible.builtin.apt:
+        name:
+          - ca-certificates
+          - curl
+          - git
+          - htop
+          - iputils-ping
+          - jq
+          - python3
+          - tmux
+          - unzip
+          - wget
+        state: present
+        update_cache: true
+        cache_valid_time: 3600

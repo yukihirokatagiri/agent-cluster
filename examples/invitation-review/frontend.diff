@@ -1,0 +1,12 @@
+diff --git a/frontend/invitations.ts b/frontend/invitations.ts
+new file mode 100644
+--- /dev/null
++++ b/frontend/invitations.ts
+@@ -0,0 +1,7 @@
++export async function redeem(token: string): Promise<string> {
++  const response = await fetch(`/invitations/${encodeURIComponent(token)}/redeem`, {
++    method: 'POST',
++  });
++  if (response.status === 409) return 'This invitation was already used.';
++  return response.ok ? 'Invitation accepted.' : 'Something went wrong.';
++}

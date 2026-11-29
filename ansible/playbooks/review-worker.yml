@@ -1,0 +1,87 @@
+---
+- name: Install an isolated Claude review worker
+  hosts: "{{ ac_review_host | default('cluster') }}"
+  become: true
+  vars:
+    runtime: "/opt/agentcluster/releases/{{ ac_release }}"
+  tasks:
+    - name: Create review group
+      ansible.builtin.group: {name: agentcluster-review, system: true}
+    - name: Create review identity and private home
+      ansible.builtin.user:
+        name: agentcluster-review
+        group: agentcluster-review
+        home: /var/lib/agentcluster-review
+        create_home: true
+        shell: /usr/sbin/nologin
+        system: true
+    - name: Restrict review home
+      ansible.builtin.file:
+        path: /var/lib/agentcluster-review
+        owner: agentcluster-review
+        group: agentcluster-review
+        mode: "0700"
+        state: directory
+    - name: Create protected configuration directory
+      ansible.builtin.file:
+        path: /etc/agentcluster-review
+        state: directory
+        owner: root
+        group: agentcluster-review
+        mode: "0750"
+    - name: Install review-only credential
+      ansible.builtin.copy:
+        src: "{{ ac_state }}/reviews/{{ inventory_hostname }}.json"
+        dest: /etc/agentcluster-review/worker.json
+        owner: root
+        group: agentcluster-review
+        mode: "0640"
+      no_log: true
+    - name: Install trusted certificate
+      ansible.builtin.copy:
+        src: "{{ ac_state }}/ca.crt"
+        dest: /etc/agentcluster-review/ca.crt
+        mode: "0644"
+    - name: Install approved standalone Claude binary
+      ansible.builtin.copy:
+        src: "{{ ac_review_binary }}"
+        dest: /opt/agentcluster/claude
+        owner: root
+        group: root
+        mode: "0755"
+    - name: Install review worker unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/agentcluster-review.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=AgentCluster Claude review worker
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          User=agentcluster-review
+          Group=agentcluster-review
+          StateDirectory=agentcluster-review
+          StateDirectoryMode=0700
+          WorkingDirectory=/var/lib/agentcluster-review
+          Environment=HOME=/var/lib/agentcluster-review
+          Environment=PYTHONPATH={{ runtime }}/packages
+          Environment=PYTHONDONTWRITEBYTECODE=1
+          ExecStart={{ runtime }}/python/bin/python3 -m agentcluster.review_worker --config /etc/agentcluster-review/worker.json worker --binary /opt/agentcluster/claude
+          Restart=on-failure
+          RestartSec=5
+          NoNewPrivileges=yes
+          PrivateTmp=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          UMask=0077
+          [Install]
+          WantedBy=multi-user.target
+      register: review_unit
+
+    - name: Apply a new runtime to an authenticated worker
+      ansible.builtin.systemd_service:
+        name: agentcluster-review
+        daemon_reload: true
+        state: "{{ 'restarted' if review_unit.changed else 'started' }}"
+      when: ac_review_activate | default(false) | bool

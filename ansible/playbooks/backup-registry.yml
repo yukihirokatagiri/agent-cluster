@@ -1,0 +1,46 @@
+---
+- name: Back up and verify the AgentCluster database
+  hosts: "{{ ac_controller | default('cluster') }}"
+  become: true
+  gather_facts: false
+  tasks:
+    - name: Create private backup directory
+      ansible.builtin.file:
+        path: /var/backups/agentcluster
+        state: directory
+        owner: root
+        group: root
+        mode: "0700"
+
+    - name: Restore the backup into a disposable database
+      ansible.builtin.shell:
+        executable: /bin/bash
+        chdir: /etc/agentcluster-controller
+        cmd: |
+          set -euo pipefail
+          umask 077
+          pending=$(mktemp /var/backups/agentcluster/registry.XXXXXXXX.partial)
+          suffix=$(basename "$pending" .partial | cut -d. -f2 | tr '[:upper:]' '[:lower:]')
+          restore_db="ac_restore_$suffix"
+          created=false
+          cleanup() {
+            if "$created"; then
+              docker compose exec -T db dropdb -U postgres --if-exists "$restore_db" </dev/null
+            fi
+            if test -f "$pending"; then rm -f -- "$pending"; fi
+          }
+          trap cleanup EXIT
+          docker compose exec -T db pg_dump -U postgres -Fc agentcluster </dev/null > "$pending"
+          docker compose exec -T db createdb -U postgres "$restore_db" </dev/null
+          created=true
+          docker compose exec -T db pg_restore -U postgres --no-owner --no-privileges --exit-on-error --dbname "$restore_db" < "$pending"
+          docker compose exec -T db psql -X -qAt -v ON_ERROR_STOP=1 -U postgres -d "$restore_db" -c 'SELECT count(*) FROM ac_nodes' -c 'SELECT count(*) FROM ac_review_jobs' -c 'SELECT max(version) FROM ac_schema' </dev/null
+          verified="${pending%.partial}.verified.dump"
+          mv -- "$pending" "$verified"
+          printf 'Verified backup: %s\n' "$verified"
+      register: backup
+      changed_when: true
+
+    - name: Show restored row counts, version, and backup location
+      ansible.builtin.debug:
+        var: backup.stdout_lines

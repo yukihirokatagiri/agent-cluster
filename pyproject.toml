@@ -1,0 +1,52 @@
+[build-system]
+requires = ["uv_build==0.13.10"]
+build-backend = "uv_build"
+
+[project]
+name = "agentcluster"
+version = "0.1.0.dev0"
+description = "Self-hosted cluster management for agents and distributed workloads"
+license = "Apache-2.0"
+license-files = ["LICENSE"]
+readme = "README.md"
+requires-python = ">=3.12,<3.13"
+dependencies = ["pydantic>=2.12,<3", "httpx>=0.28,<1", "psutil>=7.2,<8"]
+
+[project.optional-dependencies]
+controller = ["fastapi>=0.115,<1", "uvicorn>=0.34,<1", "psycopg[binary]>=3.2,<4"]
+
+[project.scripts]
+agentcluster-discover = "agentcluster.discovery:main"
+agentcluster-agent = "agentcluster.agent:main"
+agentcluster-nodes = "agentcluster.client:main"
+agentcluster-workspace-check = "agentcluster.workspace_check:main"
+agentcluster-review = "agentcluster.review:main"
+agentcluster-review-worker = "agentcluster.review_worker:main"
+agentcluster-compose-check = "agentcluster.compose_check:main"
+agentcluster-compose-worker = "agentcluster.compose_worker:main"
+agentcluster-inference-worker = "agentcluster.inference_worker:main"
+agentcluster-workflow = "agentcluster.workflow:main"
+agentcluster-issue = "agentcluster.github_issue:main"
+agentcluster-controller = "agentcluster.controller:main"
+
+[dependency-groups]
+dev = [
+    "mypy>=2.4,<3",
+    "pytest>=9.2,<10",
+    "ruff>=0.17.6,<0.18",
+    "types-psutil>=7.2,<8",
+]
+
+[tool.uv]
+required-version = "==0.13.10"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.mypy]
+files = ["src", "tests", "scripts"]
+strict = true
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = ["--import-mode=importlib", "--strict-config", "--strict-markers"]

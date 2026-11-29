@@ -1,0 +1,32 @@
+# Environment-specific configuration
+/ansible/inventories/local/
+/ansible/.vault_pass*
+.env
+.env.*
+*.retry
+*.pem
+*.key
+id_rsa
+id_ed25519
+__pycache__/
+.venv/
+.mypy_cache/
+.pytest_cache/
+.ruff_cache/
+/dist/
+
+# Generated deployment credentials and local runtime state
+access.json
+ado.json
+pgpass
+.pgpass
+db-owner
+db-password
+integration-secrets/
+*.local.json
+*.pfx
+*.p12
+*.log
+*.sql.gz
+*.dump
+/release-audit-output/

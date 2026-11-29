@@ -1,0 +1,143 @@
+---
+- name: Install the rootless Compose worker
+  hosts: "{{ ac_compose_host | default('cluster') }}"
+  become: true
+  vars:
+    worker: agentcluster-compose
+    worker_home: /var/lib/agentcluster-compose
+    runtime: "/opt/agentcluster/releases/{{ ac_release }}"
+    runtime_dir: "/run/user/{{ account.uid }}"
+    worker_environment:
+      HOME: "{{ worker_home }}"
+      XDG_RUNTIME_DIR: "{{ runtime_dir }}"
+      DBUS_SESSION_BUS_ADDRESS: "unix:path={{ runtime_dir }}/bus"
+      DOCKER_HOST: "unix://{{ runtime_dir }}/docker.sock"
+  tasks:
+    - name: Validate operator-supplied inputs
+      ansible.builtin.assert:
+        that:
+          - ac_compose_alias is match('^[a-zA-Z0-9_-]{1,64}$')
+          - ac_compose_image is match('^[a-z0-9./:_-]+@sha256:[a-f0-9]{64}$')
+          - ac_compose_bundle is match('^/')
+    - name: Create worker group
+      ansible.builtin.group: {name: "{{ worker }}"}
+    - name: Create dedicated identity with subordinate UID allocation
+      ansible.builtin.user:
+        name: "{{ worker }}"
+        group: "{{ worker }}"
+        home: "{{ worker_home }}"
+        create_home: true
+        shell: /usr/sbin/nologin
+        system: false
+      register: account
+    - name: Restrict worker home
+      ansible.builtin.file:
+        path: "{{ worker_home }}"
+        owner: "{{ worker }}"
+        group: "{{ worker }}"
+        mode: "0700"
+        state: directory
+    - name: Create shared private workspace directory
+      ansible.builtin.file:
+        path: "{{ worker_home }}/tmp"
+        owner: "{{ worker }}"
+        group: "{{ worker }}"
+        mode: "0700"
+        state: directory
+    - name: Read user manager state
+      ansible.builtin.command: {argv: [loginctl, show-user, "{{ worker }}", -p, Linger, --value]}
+      register: linger
+      changed_when: false
+      failed_when: false
+    - name: Persist rootless user manager
+      ansible.builtin.command: {argv: [loginctl, enable-linger, "{{ worker }}"]}
+      when: linger.stdout != 'yes'
+    - name: Wait for the user's systemd bus
+      ansible.builtin.wait_for: {path: "{{ runtime_dir }}/bus", timeout: 20}
+    - name: Install rootless Docker for this user
+      become_user: "{{ worker }}"
+      environment: "{{ worker_environment }}"
+      ansible.builtin.command:
+        argv: [dockerd-rootless-setuptool.sh, install, --force]
+        creates: "{{ worker_home }}/.config/systemd/user/docker.service"
+    - name: Wait for rootless Docker socket
+      ansible.builtin.wait_for: {path: "{{ runtime_dir }}/docker.sock", timeout: 30}
+    - name: Download the pinned image into the private Docker engine
+      become_user: "{{ worker }}"
+      environment: "{{ worker_environment }}"
+      ansible.builtin.command: {argv: [docker, pull, "{{ ac_compose_image }}"]}
+      register: pull
+      changed_when: "'Downloaded newer image' in pull.stdout"
+    - name: Stage the approved Git bundle
+      ansible.builtin.copy:
+        src: "{{ ac_compose_bundle }}"
+        dest: "{{ worker_home }}/source.bundle"
+        owner: "{{ worker }}"
+        group: "{{ worker }}"
+        mode: "0400"
+    - name: Initialize the worker's bare checkout
+      become_user: "{{ worker }}"
+      ansible.builtin.command:
+        argv: [git, init, --bare, "{{ worker_home }}/source.git"]
+        creates: "{{ worker_home }}/source.git/HEAD"
+    - name: Import approved refs from the bundle
+      become_user: "{{ worker }}"
+      ansible.builtin.command:
+        argv: [git, -C, "{{ worker_home }}/source.git", fetch, "{{ worker_home }}/source.bundle", "refs/heads/*:refs/heads/*"]
+      register: fetch
+      changed_when: "'->' in fetch.stderr"
+    - name: Create protected config directory
+      ansible.builtin.file:
+        path: /etc/agentcluster-compose
+        state: directory
+        owner: root
+        group: "{{ worker }}"
+        mode: "0750"
+    - name: Install CA
+      ansible.builtin.copy:
+        src: "{{ ac_state }}/ca.crt"
+        dest: /etc/agentcluster-compose/ca.crt
+        mode: "0644"
+      notify: Restart compose worker
+    - name: Install worker config and credential
+      vars:
+        credential: "{{ lookup('ansible.builtin.file', ac_state + '/compose-workers/' + ac_compose_alias + '.' + inventory_hostname + '.json') | from_json }}"
+      ansible.builtin.copy:
+        content: "{{ credential | combine({'checkout': worker_home + '/source.git', 'image': ac_compose_image, 'socket': runtime_dir + '/docker.sock'}) | to_json }}"
+        dest: /etc/agentcluster-compose/worker.json
+        owner: root
+        group: "{{ worker }}"
+        mode: "0640"
+      no_log: true
+      notify: Restart compose worker
+    - name: Install worker service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/agentcluster-compose.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=AgentCluster isolated Compose worker
+          After=network-online.target systemd-user-sessions.service
+          Wants=network-online.target
+          [Service]
+          User={{ worker }}
+          Group={{ worker }}
+          Environment=HOME={{ worker_home }}
+          Environment=TMPDIR={{ worker_home }}/tmp
+          Environment=PYTHONPATH={{ runtime }}/packages
+          Environment=PYTHONDONTWRITEBYTECODE=1
+          ExecStart={{ runtime }}/python/bin/python3 -m agentcluster.compose_worker --config /etc/agentcluster-compose/worker.json worker
+          Restart=on-failure
+          RestartSec=5
+          NoNewPrivileges=yes
+          ProtectSystem=strict
+          ReadWritePaths={{ worker_home }}/tmp
+          UMask=0077
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart compose worker
+    - name: Enable the worker service
+      ansible.builtin.systemd_service: {name: agentcluster-compose, daemon_reload: true, enabled: true, state: started}
+  handlers:
+    - name: Restart compose worker
+      ansible.builtin.systemd_service: {name: agentcluster-compose, daemon_reload: true, state: restarted}

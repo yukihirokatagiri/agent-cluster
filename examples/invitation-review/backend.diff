@@ -1,0 +1,24 @@
+diff --git a/backend/invitations.py b/backend/invitations.py
+new file mode 100644
+--- /dev/null
++++ b/backend/invitations.py
+@@ -0,0 +1,18 @@
++from datetime import timedelta
++from secrets import token_urlsafe
++
++def create_invitation(actor, email, invitations, now):
++    token = token_urlsafe(32)
++    invitations[token] = {
++        'email': email,
++        'expires_at': now + timedelta(days=1),
++        'used': False,
++    }
++    return 201, token
++
++
++def redeem_invitation(token, invitations, now):
++    invitation = invitations[token]
++    if invitation['used']:
++        return 409, None
++    return 200, invitation['email']
++
