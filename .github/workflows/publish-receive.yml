@@ -1,0 +1,257 @@
+# Maintained in the development repository and published from there.
+#
+# Opens a pull request from a release bundle that a maintainer has reviewed.
+# The job runs only after a required reviewer approves the oss-publish
+# environment. Before writing anything it re-verifies the source run, the
+# publishing policy digest, the bundle hash and an independent export, and
+# rescans the tree. Logs of this public repository are public: no step prints
+# source repository content beyond the release tree itself.
+name: Publish release
+
+on:
+  workflow_dispatch:
+    inputs:
+      source_run_id:
+        description: Run ID of the reviewed "Publish prepare" run
+        required: true
+        type: string
+      bundle_sha256:
+        description: Bundle sha256 from that run's summary
+        required: true
+        type: string
+      co_authors:
+        description: Optional "Name <email>" entries separated by semicolons
+        required: false
+        type: string
+      dry_run:
+        description: Run every verification but create no branch, commit or pull request
+        required: false
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: publish-release
+  cancel-in-progress: false
+
+jobs:
+  publish:
+    if: github.ref == 'refs/heads/main'
+    runs-on: ubuntu-24.04
+    environment: oss-publish
+    permissions:
+      contents: write
+      pull-requests: write
+    env:
+      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
+      BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+      CO_AUTHORS: ${{ inputs.co_authors }}
+      DRY_RUN: ${{ inputs.dry_run }}
+      # Product-specific: the manifest path in the source repository.
+      SOURCE_MANIFEST: publishing/agent-cluster/manifest.toml
+      PREPARE_WORKFLOW: .github/workflows/publish-prepare.yml
+    steps:
+      - name: Validate inputs and configuration
+        env:
+          SOURCE_NAME: ${{ secrets.SOURCE_REPOSITORY_NAME }}
+          EXPECTED_POLICY_DIGEST: ${{ vars.EXPECTED_POLICY_DIGEST }}
+          APP_CLIENT_ID: ${{ vars.SOURCE_APP_CLIENT_ID }}
+        run: |
+          [[ "$SOURCE_RUN_ID" =~ ^[0-9]{1,20}$ ]] || { echo "::error::source_run_id must be numeric"; exit 1; }
+          [[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bundle_sha256 must be 64 lowercase hex characters"; exit 1; }
+          [[ "$EXPECTED_POLICY_DIGEST" =~ ^[0-9a-f]{64}$ && -n "$SOURCE_NAME" && -n "$APP_CLIENT_ID" ]] || { echo "::error::the oss-publish environment is not fully configured"; exit 1; }
+          python3 - "$RUNNER_TEMP/trailers.txt" <<'PY'
+          import os, re, sys
+          entries = [item.strip() for item in os.environ["CO_AUTHORS"].split(";") if item.strip()]
+          if not all(re.fullmatch(r"[^<>\r\n]+ <[^<>@\s]+@[^<>\s]+>", item) for item in entries):
+              sys.exit("::error::each co-author must look like 'Name <email>'")
+          with open(sys.argv[1], "w", encoding="utf-8") as handle:
+              handle.writelines(f"Co-authored-by: {item}\n" for item in entries)
+          PY
+
+      - name: Check out the public repository
+        uses: actions/checkout@de0fac2e4500dabe0009e67214ff5f5447ce83dd # v6.0.2
+        with:
+          path: public
+          persist-credentials: false
+
+      - name: Keep a trusted copy of the publishing tool
+        run: cp public/scripts/publish.py "$RUNNER_TEMP/publish.py"
+
+      - name: Create a short-lived read token for the source repository
+        id: source-token
+        uses: actions/create-github-app-token@64ab729a6294000f5aa4a4bc0b73d1f32bc45510 # v3.3.0
+        with:
+          client-id: ${{ vars.SOURCE_APP_CLIENT_ID }}
+          private-key: ${{ secrets.SOURCE_APP_PRIVATE_KEY }}
+          owner: ${{ github.repository_owner }}
+          repositories: ${{ secrets.SOURCE_REPOSITORY_NAME }}
+          permission-contents: read
+          permission-actions: read
+
+      - name: Verify the source run
+        env:
+          GH_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE: ${{ github.repository_owner }}/${{ secrets.SOURCE_REPOSITORY_NAME }}
+        run: |
+          gh api "repos/$SOURCE/actions/runs/$SOURCE_RUN_ID" \
+            --jq '[.path, .head_branch, .event, .status, .conclusion, .head_sha] | @tsv' > "$RUNNER_TEMP/run.tsv"
+          IFS=$'\t' read -r path branch event status conclusion sha < "$RUNNER_TEMP/run.tsv"
+          if [[ "$path" != "$PREPARE_WORKFLOW" || "$branch" != main || "$event" != workflow_dispatch \
+                || "$status" != completed || "$conclusion" != success || ! "$sha" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::the source run is not a successful publish-prepare run on main"
+            exit 1
+          fi
+          echo "SOURCE_SHA=$sha" >> "$GITHUB_ENV"
+
+      # Logs of this repository are public. actions/checkout would print the
+      # source commit subject, so fetch quietly and discard git's output.
+      - name: Check out the source commit
+        env:
+          GH_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE: ${{ github.repository_owner }}/${{ secrets.SOURCE_REPOSITORY_NAME }}
+        run: |
+          auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+          echo "::add-mask::$auth"
+          if ! {
+            git init --quiet source &&
+            git -C source -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+                fetch --quiet --no-tags --depth 1 "https://github.com/$SOURCE.git" "$SOURCE_SHA" &&
+            git -C source -c advice.detachedHead=false checkout --quiet "$SOURCE_SHA"
+          } > /dev/null 2>&1; then
+            echo "::error::could not check out the source commit"
+            exit 1
+          fi
+
+      - name: Require the reviewed publishing policy
+        env:
+          EXPECTED_POLICY_DIGEST: ${{ vars.EXPECTED_POLICY_DIGEST }}
+        run: |
+          digest=$(python3 "$RUNNER_TEMP/publish.py" policy-digest --repo source --rev "$SOURCE_SHA" 2>/dev/null) || {
+            echo "::error::could not compute the publishing policy digest"
+            exit 1
+          }
+          if [[ "$digest" != "$EXPECTED_POLICY_DIGEST" ]]; then
+            echo "::error::the publishing policy changed (digest $digest). Review the change, then update EXPECTED_POLICY_DIGEST."
+            exit 1
+          fi
+
+      - name: Download the reviewed bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: publish-bundle
+          path: ${{ runner.temp }}/bundle
+          repository: ${{ github.repository_owner }}/${{ secrets.SOURCE_REPOSITORY_NAME }}
+          run-id: ${{ inputs.source_run_id }}
+          github-token: ${{ steps.source-token.outputs.token }}
+          digest-mismatch: error
+
+      - name: Verify the bundle against an independent export
+        run: |
+          python3 "$RUNNER_TEMP/publish.py" verify --bundle "$RUNNER_TEMP/bundle/publish-bundle.tar" \
+            --sha256 "$BUNDLE_SHA256" --expect-source-sha "$SOURCE_SHA" \
+            --expect-public-repository "$GITHUB_REPOSITORY" \
+            --out "$RUNNER_TEMP/release" --manifest-out "$RUNNER_TEMP/publish-manifest.json"
+          # The export names private files when it fails, so its output stays out of the log.
+          python3 "$RUNNER_TEMP/publish.py" export --manifest "source/$SOURCE_MANIFEST" --repo source \
+            --rev "$SOURCE_SHA" --out "$RUNNER_TEMP/independent" --report "$RUNNER_TEMP/independent.json" \
+            > /dev/null 2>&1 || {
+              echo "::error::the independent export failed; reproduce it in the source repository"
+              exit 1
+            }
+          python3 "$RUNNER_TEMP/publish.py" compare "$RUNNER_TEMP/release" "$RUNNER_TEMP/independent"
+          version=$(python3 -c 'import json, sys; print(json.load(open(sys.argv[1]))["version"])' "$RUNNER_TEMP/publish-manifest.json")
+          echo "RELEASE_VERSION=$version" >> "$GITHUB_ENV"
+
+      - name: Rescan the release tree
+        env:
+          PUBLISH_DENYLIST: ${{ secrets.PUBLISH_DENYLIST }}
+        run: |
+          [[ -n "$PUBLISH_DENYLIST" ]] || { echo "::error::PUBLISH_DENYLIST is not configured"; exit 1; }
+          umask 077
+          printf '%s\n' "$PUBLISH_DENYLIST" > "$RUNNER_TEMP/denylist.txt"
+          status=0
+          python3 "$RUNNER_TEMP/publish.py" check --manifest "source/$SOURCE_MANIFEST" --tree "$RUNNER_TEMP/release" \
+            --denylist "$RUNNER_TEMP/denylist.txt" --version "$RELEASE_VERSION" || status=$?
+          rm -f "$RUNNER_TEMP/denylist.txt"
+          [[ "$status" == 0 ]] || exit "$status"
+          GOBIN="$RUNNER_TEMP/bin" go install github.com/zricethezav/gitleaks/v8@v8.24.3
+          "$RUNNER_TEMP/bin/gitleaks" dir --redact=100 --no-banner "$RUNNER_TEMP/release"
+
+      - name: Open the publication pull request
+        working-directory: public
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          label="${RELEASE_VERSION:+v$RELEASE_VERSION}"
+          branch="publish/${label:+$label-}${BUNDLE_SHA256:0:12}"
+          title="Publish ${label:-snapshot} (${BUNDLE_SHA256:0:12})"
+          git switch --quiet -c "$branch"
+          python3 "$RUNNER_TEMP/publish.py" apply --tree "$RUNNER_TEMP/release" --checkout .
+          git add -A
+          stat=$(git diff --cached --stat | tail -1)
+          if git diff --cached --quiet; then
+            echo "The public repository already matches this release." >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          if [[ "$DRY_RUN" == true ]]; then
+            {
+              echo "Dry run: all verifications passed; nothing was pushed."
+              echo
+              echo '```'
+              echo "$stat"
+              echo '```'
+            } >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          existing=false
+          if git ls-remote --exit-code --heads origin "refs/heads/$branch" > /dev/null; then
+            # A rerun for the same bundle: continue only if the branch holds exactly this tree.
+            git fetch --quiet --depth 1 origin "refs/heads/$branch"
+            if [[ "$(git rev-parse 'FETCH_HEAD^{tree}')" != "$(git write-tree)" ]]; then
+              echo "::error::branch $branch exists with different content; refusing to overwrite it"
+              exit 1
+            fi
+            state=$(gh pr list --head "$branch" --state all --json state,url \
+              --jq 'map(select(.state == "OPEN" or .state == "MERGED")) | first | .state // ""')
+            url=$(gh pr list --head "$branch" --state all --json url --jq 'first | .url // ""')
+            if [[ "$state" == OPEN || "$state" == MERGED ]]; then
+              echo "Already published as $url ($state)." >> "$GITHUB_STEP_SUMMARY"
+              exit 0
+            fi
+            if [[ -n "$url" ]]; then
+              echo "::error::the pull request for $branch was closed without merging ($url). Delete the branch deliberately before publishing this bundle again."
+              exit 1
+            fi
+            existing=true
+          fi
+          {
+            echo "$title"
+            echo
+            echo "Release bundle sha256: $BUNDLE_SHA256"
+            if [[ -s "$RUNNER_TEMP/trailers.txt" ]]; then
+              echo
+              cat "$RUNNER_TEMP/trailers.txt"
+            fi
+          } > "$RUNNER_TEMP/message.txt"
+          if [[ "$existing" == false ]]; then
+            git -c user.name="github-actions[bot]" \
+                -c user.email="41898282+github-actions[bot]@users.noreply.github.com" \
+                commit --quiet --file "$RUNNER_TEMP/message.txt"
+            auth=$(printf 'x-access-token:%s' "$GH_TOKEN" | base64 -w0)
+            echo "::add-mask::$auth"
+            git -c "http.https://github.com/.extraheader=AUTHORIZATION: basic $auth" \
+                push origin "HEAD:refs/heads/$branch"
+          else
+            git reset --quiet --hard FETCH_HEAD
+          fi
+          {
+            echo "Approved release bundle \`$BUNDLE_SHA256\`."
+            echo
+            echo "$stat"
+            echo
+            echo "Pull requests opened by GitHub Actions do not start other workflows."
+            echo "Run **Project checks** on \`$branch\` (Actions → Run workflow) before merging."
+          } > "$RUNNER_TEMP/body.md"
+          gh pr create --base main --head "$branch" --title "$title" --body-file "$RUNNER_TEMP/body.md"
