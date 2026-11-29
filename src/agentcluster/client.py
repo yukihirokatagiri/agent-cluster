@@ -15,6 +15,11 @@ from pydantic import (
     field_validator,
 )
 
+# Agents report every five seconds, which is also how long servers commonly keep
+# an idle connection. Drop ours well before, to make it unlikely that a request
+# is sent on a connection the server is closing.
+IDLE_CONNECTION_SECONDS = 2.0
+
 
 class ClientConfig(BaseModel):
     model_config = ConfigDict(extra="forbid")
@@ -44,6 +49,11 @@ class ClientConfig(BaseModel):
             timeout=10,
             follow_redirects=False,
             trust_env=False,
+            limits=httpx.Limits(
+                max_connections=100,
+                max_keepalive_connections=20,
+                keepalive_expiry=IDLE_CONNECTION_SECONDS,
+            ),
         )
 
 
