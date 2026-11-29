@@ -1,0 +1,43 @@
+---
+- name: Install the restricted AgentCluster runtime updater
+  hosts: cluster
+  become: true
+  any_errors_fatal: true
+  tasks:
+    - name: Validate the deploy operator and installed runtime
+      ansible.builtin.assert:
+        that:
+          - ac_deploy_user is match('^[a-z_][a-z0-9_-]*$')
+          - ac_release is match('^[a-f0-9]{64}$')
+
+    - name: Verify the running agent uses the stable runtime link
+      ansible.builtin.command:
+        argv: [/usr/bin/systemctl, show, agentcluster-agent.service, --property=ExecStart, --value]
+      register: agent_command
+      changed_when: false
+      failed_when: "agent_command.rc != 0 or '/opt/agentcluster/current-agent-runtime/python/bin/python3' not in agent_command.stdout"
+
+    - name: Create an isolated runtime extraction account
+      ansible.builtin.user:
+        name: agentcluster-unpack
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+
+    - name: Install the fixed root-owned runtime update command
+      ansible.builtin.copy:
+        src: "{{ playbook_dir }}/../../deploy/update-runtime.py"
+        dest: /usr/local/sbin/agentcluster-update-runtime
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Authorize only the fixed no-argument runtime update command
+      ansible.builtin.copy:
+        dest: /etc/sudoers.d/agentcluster-runtime-update
+        owner: root
+        group: root
+        mode: "0440"
+        content: |
+          {{ ac_deploy_user }} ALL=(root) NOPASSWD: /usr/local/sbin/agentcluster-update-runtime ""
+        validate: /usr/sbin/visudo -cf %s

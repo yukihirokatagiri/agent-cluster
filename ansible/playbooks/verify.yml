@@ -1,0 +1,40 @@
+---
+- name: Validate all cluster nodes
+  ansible.builtin.import_playbook: preflight.yml
+
+- name: Verify all-to-all IPv4 and hostname resolution
+  hosts: cluster
+  gather_facts: false
+  tasks:
+    - name: Ping peers from the inventory IPv4
+      ansible.builtin.command:
+        argv:
+          - ping
+          - "-I"
+          - "{{ ansible_host }}"
+          - "-c"
+          - "1"
+          - "-W"
+          - "2"
+          - "{{ hostvars[item].ansible_host }}"
+      loop: "{{ groups['cluster'] | difference([inventory_hostname]) | sort }}"
+      changed_when: false
+
+    - name: Resolve every cluster alias
+      ansible.builtin.command:
+        argv:
+          - getent
+          - ahostsv4
+          - "{{ item }}"
+      loop: "{{ groups['cluster'] | sort }}"
+      register: resolved
+      changed_when: false
+
+    - name: Assert first resolved IPv4 matches inventory
+      ansible.builtin.assert:
+        that:
+          - item.stdout.split()[0] == hostvars[item.item].ansible_host
+        fail_msg: "Unexpected resolution for {{ item.item }} on {{ inventory_hostname }}."
+      loop: "{{ resolved.results }}"
+      loop_control:
+        label: "{{ item.item }}"

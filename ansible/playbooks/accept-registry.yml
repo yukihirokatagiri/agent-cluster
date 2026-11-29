@@ -1,0 +1,68 @@
+---
+- name: Verify controller persistence and agent recovery
+  hosts: "{{ ac_controller | default('cluster') }}"
+  gather_facts: false
+  become: true
+  vars:
+    runtime_dir: "/opt/agentcluster/releases/{{ ac_release }}"
+    probe: "{{ groups['cluster'] | reject('equalto', ac_controller) | first }}"
+    check_argv: "{{ [runtime_dir + '/python/bin/python3', playbook_dir + '/../../deploy/check_cluster.py', '--state', ac_state] }}"
+  tasks:
+    - name: Verify all enrolled nodes are online
+      ansible.builtin.command:
+        argv: "{{ check_argv + groups['cluster'] }}"
+      delegate_to: localhost
+      become: false
+      environment: {PYTHONPATH: "{{ runtime_dir }}/packages"}
+      changed_when: false
+
+    - name: Exercise one agent and controller restart
+      block:
+        - name: Stop one reporting agent
+          ansible.builtin.systemd_service: {name: agentcluster-agent, state: stopped}
+          delegate_to: "{{ probe }}"
+
+        - name: Observe offline state
+          ansible.builtin.command:
+            argv: "{{ check_argv + ['--offline', probe] + groups['cluster'] }}"
+          delegate_to: localhost
+          become: false
+          environment: {PYTHONPATH: "{{ runtime_dir }}/packages"}
+          changed_when: false
+
+        - name: Restart only the AgentCluster controller
+          ansible.builtin.command: docker compose restart controller
+          args: {chdir: /etc/agentcluster-controller}
+          changed_when: true
+
+        - name: Verify the offline record survives controller restart
+          ansible.builtin.command:
+            argv: "{{ check_argv + ['--offline', probe] + groups['cluster'] }}"
+          delegate_to: localhost
+          become: false
+          environment: {PYTHONPATH: "{{ runtime_dir }}/packages"}
+          changed_when: false
+      always:
+        - name: Restore the reporting agent
+          ansible.builtin.systemd_service: {name: agentcluster-agent, state: started}
+          delegate_to: "{{ probe }}"
+
+    - name: Verify recovery with the original IDs
+      ansible.builtin.command:
+        argv: "{{ check_argv + groups['cluster'] }}"
+      delegate_to: localhost
+      become: false
+      environment: {PYTHONPATH: "{{ runtime_dir }}/packages"}
+      changed_when: false
+
+    - name: Submit workspace check to each enrolled agent
+      ansible.builtin.command:
+        argv: "{{ check_argv + ['--action','jobs'] + groups['cluster'] }}"
+      delegate_to: localhost
+      become: false
+      environment: {PYTHONPATH: "{{ runtime_dir }}/packages"}
+      changed_when: false
+      register: results
+
+    - name: Report completed jobs
+      ansible.builtin.debug: {var: results.stdout}

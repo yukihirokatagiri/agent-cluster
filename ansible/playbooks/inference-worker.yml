@@ -1,0 +1,170 @@
+---
+- name: Install the standalone Ollama GPU worker
+  hosts: "{{ ac_inference_host | default('cluster') }}"
+  become: true
+  vars:
+    worker: agentcluster-inference
+    home: /var/lib/agentcluster-inference
+    ollama: "/opt/agentcluster/ollama/{{ ac_ollama_sha256 }}"
+    runtime: "/opt/agentcluster/releases/{{ ac_release }}"
+    api_port: "{{ ac_inference_port | default(19434) }}"
+    api: "http://127.0.0.1:{{ api_port }}"
+  tasks:
+    - name: Validate deployment inputs
+      ansible.builtin.assert:
+        that:
+          - ac_inference_alias is match('^[a-zA-Z0-9_-]{1,64}$')
+          - ac_inference_model is match('^[a-zA-Z0-9_.-]+:[a-zA-Z0-9_.-]+$')
+          - ac_ollama_sha256 is match('^[0-9a-f]{64}$')
+          - ac_ollama_archive is match('^/')
+          - api_port | int >= 1024 and api_port | int <= 65535
+    - name: Verify archive digest on the worker
+      ansible.builtin.stat:
+        path: "{{ ac_ollama_archive }}"
+        checksum_algorithm: sha256
+      register: archive
+    - name: Require approved artifact
+      ansible.builtin.assert:
+        that: archive.stat.checksum | default('') == ac_ollama_sha256
+    - name: Create the worker group
+      ansible.builtin.group: {name: "{{ worker }}", system: true}
+    - name: Create the GPU worker identity
+      ansible.builtin.user:
+        name: "{{ worker }}"
+        group: "{{ worker }}"
+        groups: "{{ ac_gpu_groups | default(['video', 'render']) }}"
+        append: false
+        home: "{{ home }}"
+        create_home: false
+        shell: /usr/sbin/nologin
+        system: true
+    - name: Create protected Ollama release directory
+      ansible.builtin.file:
+        path: "{{ ollama }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+    - name: Extract approved Ollama artifact
+      ansible.builtin.unarchive:
+        src: "{{ ac_ollama_archive }}"
+        dest: "{{ ollama }}"
+        remote_src: true
+        owner: root
+        group: root
+        creates: "{{ ollama }}/.installed"
+    - name: Mark the complete Ollama release
+      ansible.builtin.copy:
+        content: "{{ ac_ollama_sha256 }}"
+        dest: "{{ ollama }}/.installed"
+        mode: "0644"
+    - name: Install local-only model service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/agentcluster-ollama.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=AgentCluster local model runtime
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          User={{ worker }}
+          Group={{ worker }}
+          StateDirectory=agentcluster-inference
+          StateDirectoryMode=0700
+          WorkingDirectory={{ home }}
+          Environment=HOME={{ home }}
+          Environment=OLLAMA_MODELS={{ home }}/models
+          Environment=OLLAMA_HOST=127.0.0.1:{{ api_port }}
+          Environment=OLLAMA_NO_CLOUD=1
+          Environment=OLLAMA_NUM_PARALLEL=1
+          Environment=OLLAMA_MAX_LOADED_MODELS=1
+          ExecStart={{ ollama }}/bin/ollama serve
+          Restart=on-failure
+          NoNewPrivileges=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          PrivateTmp=yes
+          UMask=0077
+          [Install]
+          WantedBy=multi-user.target
+      register: ollama_unit
+    - name: Enable model service
+      ansible.builtin.systemd_service:
+        name: agentcluster-ollama
+        enabled: true
+        daemon_reload: true
+        state: "{{ 'restarted' if ollama_unit.changed else 'started' }}"
+    - name: Wait for Ollama
+      ansible.builtin.uri:
+        url: "{{ api }}/api/version"
+        use_proxy: false
+      register: health
+      until: health.status | default(0) == 200
+      retries: 15
+      delay: 2
+    - name: Inspect cached models
+      ansible.builtin.uri:
+        url: "{{ api }}/api/tags"
+        use_proxy: false
+      register: cached
+    - name: Fetch the approved model
+      ansible.builtin.command:
+        argv: ["{{ ollama }}/bin/ollama", pull, "{{ ac_inference_model }}"]
+      environment:
+        OLLAMA_HOST: "127.0.0.1:{{ api_port }}"
+      when: ac_inference_model not in cached.json.models | map(attribute='name') | list
+    - name: Create protected worker configuration directory
+      ansible.builtin.file:
+        path: /etc/agentcluster-inference
+        state: directory
+        owner: root
+        group: "{{ worker }}"
+        mode: "0750"
+    - name: Copy Controller CA
+      ansible.builtin.copy:
+        src: "{{ ac_state }}/ca.crt"
+        dest: /etc/agentcluster-inference/ca.crt
+        mode: "0644"
+      notify: Restart inference worker
+    - name: Install worker credentials
+      vars:
+        seed: "{{ lookup('ansible.builtin.file', ac_state + '/inference-workers/' + ac_inference_alias + '.' + inventory_hostname + '.json') | from_json }}"
+      ansible.builtin.copy:
+        content: "{{ seed | combine({'runtime_model': ac_inference_model, 'port': api_port | int}) | to_json }}"
+        dest: /etc/agentcluster-inference/worker.json
+        owner: root
+        group: "{{ worker }}"
+        mode: "0640"
+      no_log: true
+      notify: Restart inference worker
+    - name: Install inference worker unit
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/agentcluster-inference.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=AgentCluster local inference worker
+          Requires=agentcluster-ollama.service
+          After=agentcluster-ollama.service
+          [Service]
+          User={{ worker }}
+          Group={{ worker }}
+          Environment=PYTHONPATH={{ runtime }}/packages
+          Environment=PYTHONDONTWRITEBYTECODE=1
+          ExecStart={{ runtime }}/python/bin/python3 -m agentcluster.inference_worker --config /etc/agentcluster-inference/worker.json worker
+          Restart=on-failure
+          RestartSec=5
+          NoNewPrivileges=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          PrivateTmp=yes
+          UMask=0077
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart inference worker
+    - name: Enable the worker
+      ansible.builtin.systemd_service: {name: agentcluster-inference, enabled: true, daemon_reload: true, state: started}
+  handlers:
+    - name: Restart inference worker
+      ansible.builtin.systemd_service: {name: agentcluster-inference, daemon_reload: true, state: restarted}

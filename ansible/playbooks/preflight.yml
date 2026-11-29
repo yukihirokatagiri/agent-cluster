@@ -1,0 +1,30 @@
+---
+- name: Validate cluster prerequisites
+  hosts: cluster
+  gather_facts: true
+  any_errors_fatal: true
+  tasks:
+    - name: Validate Ubuntu and fixed IPv4 assignment
+      ansible.builtin.assert:
+        that:
+          - ansible_facts.distribution == 'Ubuntu'
+          - ansible_host in ansible_facts.all_ipv4_addresses
+        fail_msg: "Expected Ubuntu and inventory IPv4 on {{ inventory_hostname }}."
+
+    - name: Validate unique inventory addresses
+      ansible.builtin.assert:
+        that:
+          - addresses | length == addresses | unique | length
+      vars:
+        addresses: "{{ groups['cluster'] | map('extract', hostvars, 'ansible_host') | list }}"
+      run_once: true
+
+    - name: Display current IPv4 configuration
+      ansible.builtin.command: ip -br -4 addr
+      register: ipv4
+      changed_when: false
+      check_mode: false
+
+    - name: Show addresses for operator review
+      ansible.builtin.debug:
+        var: ipv4.stdout_lines

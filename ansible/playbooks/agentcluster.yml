@@ -1,0 +1,240 @@
+---
+- name: Deploy the AgentCluster registry and reporting agents
+  hosts: cluster
+  become: true
+  any_errors_fatal: true
+  vars:
+    release_dir: "/opt/agentcluster/releases/{{ ac_release }}"
+    compose_dir: /etc/agentcluster-controller
+  tasks:
+    - name: Validate deployment input
+      ansible.builtin.assert:
+        that:
+          - ac_controller in groups['cluster']
+          - ac_release is match('^[0-9a-f]{64}$')
+          - ac_state is match('^/')
+          - ac_archive is match('^/')
+          - ansible_facts.architecture == 'x86_64'
+          - ansible_facts.distribution == 'Ubuntu'
+
+    - name: Verify release archive on the trusted control host
+      ansible.builtin.stat:
+        path: "{{ ac_archive }}"
+        checksum_algorithm: sha256
+      delegate_to: localhost
+      become: false
+      run_once: true
+      register: archive
+
+    - name: Check release digest
+      ansible.builtin.assert:
+        that: archive.stat.checksum == ac_release
+
+    - name: Create service group
+      ansible.builtin.group:
+        name: agentcluster
+        system: true
+
+    - name: Create dedicated agent identity
+      ansible.builtin.user:
+        name: agentcluster
+        group: agentcluster
+        groups: ""
+        append: false
+        system: true
+        create_home: false
+        shell: /usr/sbin/nologin
+
+    - name: Create root-owned release directory
+      ansible.builtin.file:
+        path: "{{ release_dir }}"
+        state: directory
+        owner: root
+        group: root
+        mode: "0755"
+
+    - name: Extract immutable runtime
+      ansible.builtin.unarchive:
+        src: "{{ ac_archive }}"
+        dest: "{{ release_dir }}"
+        creates: "{{ release_dir }}/.installed"
+        owner: root
+        group: root
+
+    - name: Mark complete installation
+      ansible.builtin.copy:
+        content: "{{ ac_release }}\n"
+        dest: "{{ release_dir }}/.installed"
+        mode: "0644"
+
+    - name: Create private agent config directory
+      ansible.builtin.file:
+        path: /etc/agentcluster
+        state: directory
+        owner: root
+        group: agentcluster
+        mode: "0750"
+
+    - name: Install private node config
+      ansible.builtin.copy:
+        src: "{{ ac_state }}/nodes/{{ inventory_hostname }}.json"
+        dest: /etc/agentcluster/agent.json
+        owner: root
+        group: agentcluster
+        mode: "0640"
+      no_log: true
+      notify: Restart agent
+
+    - name: Install trusted CA
+      ansible.builtin.copy:
+        src: "{{ ac_state }}/ca.crt"
+        dest: /etc/agentcluster/ca.crt
+        owner: root
+        group: agentcluster
+        mode: "0640"
+      notify: Restart agent
+
+    - name: Deploy controller
+      when: inventory_hostname == ac_controller
+      block:
+        - name: Create controller configuration directory
+          ansible.builtin.file:
+            path: "{{ compose_dir }}"
+            state: directory
+            owner: root
+            group: root
+            mode: "0700"
+
+        - name: Install controller and database credentials
+          ansible.builtin.copy:
+            src: "{{ ac_state }}/{{ item.name }}"
+            dest: "{{ compose_dir }}/{{ item.name }}"
+            owner: "{{ item.owner }}"
+            group: root
+            mode: "0400"
+          loop:
+            - {name: server.key, owner: '65532'}
+            - {name: server.crt, owner: '65532'}
+            - {name: access.json, owner: '65532'}
+            - {name: pgpass, owner: '65532'}
+            - {name: db-owner, owner: '999'}
+            - {name: db-password, owner: '999'}
+          no_log: true
+          register: auth_files
+
+        - name: Create private integration credential directory
+          ansible.builtin.file:
+            path: "{{ compose_dir }}/integration-secrets"
+            state: directory
+            owner: '65532'
+            group: '65532'
+            mode: "0700"
+
+        - name: Install Compose definition and database initialization
+          ansible.builtin.copy:
+            src: "{{ playbook_dir }}/../../deploy/{{ item }}"
+            dest: "{{ compose_dir }}/{{ item }}"
+            mode: "0644"
+          loop: [compose.yaml, init-db.sh]
+
+        - name: Bind controller to inventory address
+          ansible.builtin.copy:
+            dest: "{{ compose_dir }}/.env"
+            mode: "0600"
+            content: |
+              AC_BIND={{ ansible_host }}
+              AC_RUNTIME={{ release_dir }}
+              AC_DASHBOARD_NETWORK={{ ac_dashboard_network | default('') }}
+              AC_ADO_PROJECTS='{{ ac_ado_projects | default([]) | to_json | replace("'", "\\u0027") }}'
+
+        - name: Start and wait for the registry database
+          ansible.builtin.command:
+            argv: [docker, compose, up, -d, --wait, --wait-timeout, '120', db]
+            chdir: "{{ compose_dir }}"
+          register: db_container
+          changed_when: db_container.stderr is search('Creating|Recreating|Starting|Pulling')
+
+        - name: Ensure the registry database role exists
+          ansible.builtin.command:
+            argv: [docker, compose, exec, -T, --user, postgres, db, sh, /run/secrets/init-db.sh]
+            chdir: "{{ compose_dir }}"
+          changed_when: false
+          no_log: true
+
+        - name: Apply Compose services
+          ansible.builtin.command:
+            argv: [docker, compose, up, -d, --wait, --wait-timeout, '120']
+            chdir: "{{ compose_dir }}"
+          register: compose_result
+          changed_when: compose_result.stderr is search('Creating|Recreating|Starting|Pulling')
+
+        - name: Reload changed bind-mounted secrets
+          ansible.builtin.command:
+            argv: [docker, compose, up, -d, --wait, --wait-timeout, '60', --no-deps, --force-recreate, controller]
+            chdir: "{{ compose_dir }}"
+          when: auth_files.changed
+          changed_when: true
+
+        - name: Publish the current Controller runtime for trusted operator launchers
+          ansible.builtin.file:
+            src: "{{ release_dir }}"
+            dest: /opt/agentcluster/current-controller-runtime
+            state: link
+            owner: root
+            group: root
+            follow: false
+          when: not ansible_check_mode
+
+    - name: Publish current agent runtime
+      ansible.builtin.file:
+        src: "{{ release_dir }}"
+        dest: /opt/agentcluster/current-agent-runtime
+        state: link
+        owner: root
+        group: root
+        follow: false
+      when: not ansible_check_mode
+      notify: Restart agent
+
+    - name: Install agent service
+      ansible.builtin.copy:
+        dest: /etc/systemd/system/agentcluster-agent.service
+        mode: "0644"
+        content: |
+          [Unit]
+          Description=AgentCluster node reporter
+          After=network-online.target
+          Wants=network-online.target
+          [Service]
+          User=agentcluster
+          Group=agentcluster
+          StateDirectory=agentcluster
+          StateDirectoryMode=0700
+          WorkingDirectory=/var/lib/agentcluster
+          Environment=PYTHONPATH=/opt/agentcluster/current-agent-runtime/packages
+          Environment=PYTHONDONTWRITEBYTECODE=1
+          ExecStart=/opt/agentcluster/current-agent-runtime/python/bin/python3 -m agentcluster.agent --config /etc/agentcluster/agent.json
+          Restart=on-failure
+          RestartSec=5
+          NoNewPrivileges=yes
+          PrivateTmp=yes
+          ProtectSystem=strict
+          ProtectHome=yes
+          UMask=0077
+          [Install]
+          WantedBy=multi-user.target
+      notify: Restart agent
+
+    - name: Start and enable agent
+      ansible.builtin.systemd_service:
+        name: agentcluster-agent
+        enabled: true
+        daemon_reload: true
+        state: started
+
+  handlers:
+    - name: Restart agent
+      ansible.builtin.systemd_service:
+        name: agentcluster-agent
+        daemon_reload: true
+        state: restarted

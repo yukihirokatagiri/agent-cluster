@@ -1,0 +1,62 @@
+name: agentcluster
+services:
+  db:
+    image: postgres:16-bookworm
+    restart: unless-stopped
+    environment:
+      POSTGRES_DB: agentcluster
+      POSTGRES_PASSWORD_FILE: /run/secrets/db-owner
+    volumes:
+      - registry:/var/lib/postgresql/data
+      - ./db-owner:/run/secrets/db-owner:ro
+      - ./db-password:/run/secrets/db-password:ro
+      - ./init-db.sh:/run/secrets/init-db.sh:ro
+    networks: [database]
+    healthcheck:
+      test: [CMD-SHELL, "pg_isready -h 127.0.0.1 -U postgres -d agentcluster"]
+      interval: 5s
+      timeout: 3s
+      retries: 20
+  controller:
+    image: debian:bookworm-slim
+    restart: unless-stopped
+    user: "65532:65532"
+    read_only: true
+    cap_drop: [ALL]
+    security_opt: [no-new-privileges:true]
+    depends_on:
+      db:
+        condition: service_healthy
+    ports:
+      - "${AC_BIND:?bind address required}:8443:8443"
+    environment:
+      PYTHONPATH: /runtime/packages
+      PYTHONDONTWRITEBYTECODE: "1"
+      PGHOST: db
+      PGDATABASE: agentcluster
+      PGUSER: agentcluster
+      PGPASSFILE: /run/secrets/pgpass
+      PGCONNECT_TIMEOUT: "5"
+      DASHBOARD_NETWORK: "${AC_DASHBOARD_NETWORK:-}"
+      AC_ADO_CREDENTIAL_FILE: /run/agentcluster-integrations/ado.json
+      AC_ADO_PROJECTS: "${AC_ADO_PROJECTS:-[]}"
+    volumes:
+      - ${AC_RUNTIME:?release path required}:/runtime:ro
+      - ./access.json:/run/secrets/access.json:ro
+      - ./server.key:/run/secrets/server.key:ro
+      - ./server.crt:/run/secrets/server.crt:ro
+      - ./pgpass:/run/secrets/pgpass:ro
+      - ./integration-secrets:/run/agentcluster-integrations
+    command: [/runtime/python/bin/python3, -m, agentcluster.controller, --host, 0.0.0.0, --access, /run/secrets/access.json, --cert, /run/secrets/server.crt, --key, /run/secrets/server.key]
+    healthcheck:
+      test: [CMD, /runtime/python/bin/python3, -c, "import socket; socket.create_connection(('127.0.0.1', 8443), 2).close()"]
+      interval: 3s
+      timeout: 3s
+      retries: 10
+    networks: [database,frontend]
+volumes:
+  registry:
+networks:
+  database:
+    internal: true
+  frontend:

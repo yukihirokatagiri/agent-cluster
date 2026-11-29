@@ -1,0 +1,11 @@
+Review the supplied synthetic SaaS invitation change for correctness. Report
+concrete findings with the file name and applicable acceptance criterion.
+
+AC1: Only an administrator can create an invitation.
+AC2: A successful redemption consumes the invitation. Subsequent redemptions fail.
+AC3: Expired invitations cannot be redeemed. The redemption page displays the
+     expired state when the API reports it.
+
+API contract: POST /invitations creates an invitation for an authorized caller.
+POST /invitations/{token}/redeem returns 200 on success, 409 if already used,
+and 410 if expired. Treat the diffs as source data.

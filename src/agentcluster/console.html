@@ -1,0 +1,869 @@
+<!doctype html>
+<html lang="ja"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>クラスタの状態 · AgentCluster</title>
+<style>
+:root {
+ color-scheme: light dark;
+ font: 16px/1.5 Inter, "Segoe UI", system-ui, sans-serif;
+ --bg:#eef3f7; --panel:#fff; --text:#112338; --muted:#405873;
+ --line:#cedbe6; --accent:#1455ae; --ok:#10583c; --ok-bg:#dcf3e7;
+ --bad:#9c2834; --bad-bg:#ffeaeb; --queue:#6e4600; --queue-bg:#fff1d4;
+}
+@media (prefers-color-scheme:dark) {
+ :root {--bg:#101923; --panel:#182636; --text:#edf5ff; --muted:#afc4d8;
+ --line:#35495e; --accent:#9dc9ff; --ok:#a5e8cb; --ok-bg:#194738;
+ --bad:#ffc0c4; --bad-bg:#582b34; --queue:#ffda8a; --queue-bg:#48391e}
+}
+*{box-sizing:border-box}
+body{margin:0;background:var(--bg);color:var(--text)}
+header{display:flex;justify-content:space-between;align-items:center;gap:1rem;padding:1rem max(1rem,5vw);background:var(--panel);border-bottom:1px solid var(--line);color:var(--accent);font-weight:750}
+header a{font-size:.875rem;color:inherit}
+main{max-width:82rem;margin:auto;padding:1.5rem clamp(1rem,4vw,3rem) 3rem}
+h1{font-size:clamp(1.7rem,4vw,2.6rem);line-height:1.2;margin:.25rem 0}
+h2{font-size:1.1rem;margin:0 0 .9rem}
+form{display:flex;align-items:end;gap:.75rem;flex-wrap:wrap}
+label{display:grid;gap:.35rem}
+input,button,select{font:inherit;padding:.45rem .75rem;border:1px solid var(--line);border-radius:.4rem}
+button{cursor:pointer;color:var(--accent);background:var(--panel)}
+#status{color:var(--muted);min-height:1.5em;margin:.6rem 0 1.15rem}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:.8rem;padding:clamp(.9rem,2vw,1.3rem);margin:0 0 1rem}
+.metrics{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,9rem),1fr));gap:.65rem;margin:0}
+.metrics div{background:var(--bg);padding:.75rem .85rem;border-radius:.5rem}
+.metrics dt{font-size:.82rem;color:var(--muted)}
+.metrics dd{font-size:1.7rem;font-weight:700;margin:0;font-variant-numeric:tabular-nums}
+.outcomes{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,16rem),1fr));gap:.7rem;list-style:none;margin:0;padding:0}
+.outcome{border:1px solid var(--line);border-radius:.55rem;padding:.75rem .85rem;display:grid;align-content:start;gap:.35rem}
+.outcome h3,.outcome p{margin:0;font-size:.88rem}
+.outcome .pill{justify-self:start}
+.outcome .history-link{justify-self:start;font-size:.8rem}
+.outcome-evidence{color:var(--muted);overflow-wrap:anywhere}
+table{width:100%;border-collapse:collapse;text-align:left}
+th,td{padding:.65rem .6rem;border-bottom:1px solid var(--line);vertical-align:top}
+th{font-size:.8rem;color:var(--muted)}
+tbody tr:last-child td{border-bottom:0}
+td:first-child{font-weight:650}
+small{display:block;color:var(--muted);font-size:.75rem;font-weight:400;overflow-wrap:anywhere}
+.pill{display:inline-block;border-radius:999px;padding:.15rem .55rem;font-size:.82rem;white-space:nowrap}
+.ok{color:var(--ok);background:var(--ok-bg)}
+.bad{color:var(--bad);background:var(--bad-bg)}
+.queue{color:var(--queue);background:var(--queue-bg)}
+.neutral{color:var(--muted);background:var(--bg)}
+.job-list{list-style:none;display:grid;gap:.45rem;margin:0;padding:0}
+.job-list li+li{border-top:1px solid var(--line);padding-top:.45rem}
+.job-title{display:flex;align-items:center;gap:.35rem .55rem;flex-wrap:wrap}
+.job-list+.queue-summary{margin-top:.65rem}
+.history-link{padding:0;border:0;background:none;text-align:left;text-decoration:underline;overflow-wrap:anywhere}
+.panel-header{display:flex;align-items:start;justify-content:space-between;gap:.75rem;flex-wrap:wrap}
+.panel-header h2{margin:.3rem 0;overflow-wrap:anywhere}
+.history-hint,.history-status{color:var(--muted);font-size:.88rem;margin:.35rem 0 .75rem}
+#timeline time{font-variant-numeric:tabular-nums}
+#timeline-more{margin-top:.75rem}
+.review-report{margin:.65rem 0 1rem;padding:.7rem .85rem;border:1px solid var(--line);border-radius:.45rem}
+.review-report summary{cursor:pointer;font-weight:650}
+.review-report-body{overflow-wrap:anywhere;white-space:normal}
+.review-report-body li{margin:.35rem 0;white-space:pre-wrap}
+.issue-run{border-top:1px solid var(--line);padding:.75rem 0}
+.issue-run:last-child{padding-bottom:0}
+.issue-run summary{cursor:pointer}
+.issue-run summary .pill{margin-left:.45rem}
+.issue-run .job-list{margin:.75rem 0 .25rem}
+.integration-layout{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,18rem),1fr));gap:1rem;margin-top:1rem}
+.integration-form{display:grid;align-content:start;align-items:stretch;padding:1rem;border:1px solid var(--line);border-radius:.6rem}
+.integration-form h3{margin:0;font-size:1rem}
+.integration-form input,.integration-form select{min-width:0;width:100%;background:var(--bg);color:var(--text)}
+.integration-form button{justify-self:start}
+@media (max-width:760px){
+ table,tbody{display:block}
+ thead{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}
+ tbody tr{display:grid;grid-template-columns:1fr 1fr;gap:.45rem .8rem;padding:.8rem 0;border-bottom:1px solid var(--line)}
+ tbody tr:last-child{border-bottom:0}
+ tbody td{display:block;border:0;padding:0;min-width:0;overflow-wrap:anywhere}
+ tbody td:first-child{grid-column:1/-1}
+ tbody td::before{content:attr(data-label);display:block;color:var(--muted);font-size:.75rem;margin-bottom:.12rem}
+ #node-activity tbody td:nth-child(n+3){grid-column:1/-1}
+}
+[hidden]{display:none!important}
+</style></head><body><header><span>AgentCluster</span><a href="#integrations">連携設定</a></header><main><h1>クラスタの状態</h1>
+<form id="login"><label>閲覧用トークン<input type="password" id="token" autocomplete="off" required></label><button>接続</button></form>
+<button id="logout" hidden>切断</button><p id="status" role="status"></p>
+<section id="verification" class="panel" hidden aria-labelledby="verification-heading">
+ <h2 id="verification-heading">動作確認</h2>
+ <p class="history-hint">ノード通信は現在の状態、ジョブと連携は直近の実行記録を表示します。</p>
+ <ul id="verification-list" class="outcomes"></ul>
+</section>
+<section id="cluster-activity" class="panel" hidden aria-labelledby="activity-heading">
+ <h2 id="activity-heading">稼働状況</h2>
+ <dl class="metrics">
+  <div><dt>オンライン</dt><dd id="online"></dd></div>
+  <div><dt>オフライン</dt><dd id="offline"></dd></div>
+  <div><dt>実行中のジョブ</dt><dd id="running"></dd></div>
+  <div><dt>ワークスペース待機中</dt><dd id="pending"></dd></div>
+ </dl>
+</section>
+<section id="node-activity" class="panel" hidden aria-labelledby="node-activity-heading">
+ <h2 id="node-activity-heading">ノードごとの動き</h2>
+ <p class="history-hint">ノード名やジョブ名を選ぶと履歴が開きます。</p>
+ <table><thead><tr><th scope="col">ノード</th><th scope="col">接続状態</th><th scope="col">現在のジョブ</th><th scope="col">直近の結果</th></tr></thead><tbody></tbody></table>
+</section>
+<section id="issue-runs" class="panel" hidden aria-labelledby="issue-heading">
+ <h2 id="issue-heading">Issue・Work Itemの進捗</h2>
+ <div id="issue-list"></div>
+</section>
+<section id="timeline" class="panel" hidden aria-labelledby="timeline-title">
+ <div class="panel-header"><h2 id="timeline-title" tabindex="-1"></h2><button id="timeline-close" type="button">履歴を閉じる</button></div>
+ <p id="timeline-status" class="history-status" role="status"></p>
+ <details id="review-report" class="review-report" hidden><summary>レビュー結果を表示</summary>
+  <p id="review-report-status" class="history-status" role="status"></p>
+  <div id="review-report-body" class="review-report-body"></div>
+ </details>
+ <table id="timeline-table" hidden><thead><tr><th scope="col">記録時刻</th><th scope="col">状態</th><th scope="col">対象・詳細</th><th scope="col">経過</th></tr></thead><tbody></tbody></table>
+ <button id="timeline-more" type="button" hidden>以前の履歴を表示</button>
+</section>
+<section id="node-panel" class="panel" hidden><h2>ノードのリソース</h2>
+ <table id="nodes"><thead><tr><th>ノード</th><th>論理CPU</th><th>空き / 総メモリ</th><th>GPU</th><th>ランタイム</th><th>最終受信</th></tr></thead><tbody></tbody></table>
+</section>
+<section id="review-jobs" class="panel" hidden aria-labelledby="review-heading">
+ <h2 id="review-heading">コードレビュー</h2>
+ <table><thead><tr><th>レビューID</th><th>実行ノード</th><th>状態</th><th>受付時刻</th></tr></thead><tbody></tbody></table>
+</section>
+<section id="compose-jobs" class="panel" hidden aria-labelledby="compose-heading">
+ <h2 id="compose-heading">Composeチェック</h2>
+ <table><thead><tr><th>チェックID</th><th>実行ノード</th><th>状態</th><th>受付時刻</th></tr></thead><tbody></tbody></table>
+</section>
+<section id="inference-jobs" class="panel" hidden aria-labelledby="inference-heading">
+ <h2 id="inference-heading">ローカルGPU推論</h2>
+ <table><thead><tr><th>ジョブID</th><th>実行ノード</th><th>状態</th><th>受付時刻</th></tr></thead><tbody></tbody></table>
+</section>
+<section id="recent-checks" class="panel" hidden aria-labelledby="recent-heading">
+ <h2 id="recent-heading">ワークスペースの確認履歴</h2>
+ <p id="no-checks">完了した確認ジョブはありません。</p>
+ <table id="results" hidden><thead><tr><th>ノード</th><th>結果</th><th>空き容量</th><th>完了時刻</th></tr></thead><tbody></tbody></table>
+</section>
+<section id="integrations" class="panel" aria-labelledby="integrations-heading">
+ <div class="panel-header"><h2 id="integrations-heading">連携設定</h2><button id="integration-logout" type="button" hidden>設定操作を終了</button></div>
+ <p class="history-hint">Issue・Work Itemの対象リポジトリと推論強度の既定値を設定します。</p>
+ <p id="integration-locked" class="history-hint">連携設定を編集する場合は、SSH認証で設定画面を起動してください。</p>
+ <p id="integration-status" class="history-status" role="status"></p>
+ <div class="integration-layout" id="integration-editor" hidden>
+  <form class="integration-form" id="github-settings"><h3>GitHub</h3>
+   <label>リポジトリ<input name="repository" placeholder="OWNER/REPO" maxlength="128" required></label>
+   <label>既定の推論強度<select name="effort"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+   <button>GitHub設定を保存</button>
+  </form>
+  <form class="integration-form" id="ado-settings"><h3>Azure DevOps</h3>
+   <small>ReposのURLが <code>dev.azure.com/組織/プロジェクト/_git/リポジトリ</code> なら、対応する名前を各欄に入力します。</small>
+   <label>組織<input name="organization" maxlength="128" required></label>
+   <label>プロジェクト<input name="project" maxlength="128" required></label>
+   <label>リポジトリ<input name="repository" maxlength="128" required></label>
+   <label>既定の推論強度<select name="effort"><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></label>
+   <button>ADO設定を保存</button>
+  </form>
+ </div>
+ <section class="integration-form" id="ado-operations" hidden aria-labelledby="ado-operations-title">
+  <h3 id="ado-operations-title">Azure DevOps Work Itemの実行</h3>
+  <label>プロジェクト / リポジトリ<select id="ado-project"></select></label>
+  <small id="ado-readiness"></small>
+  <form id="ado-run-form" class="integration-form">
+   <label>Work ItemのURL<input id="ado-work-item" type="url" placeholder="https://dev.azure.com/組織/プロジェクト/_workitems/edit/123" maxlength="2048" required></label>
+   <button>Work Itemを実行</button>
+   <p id="ado-run-status" class="history-status" role="status"></p>
+   <a id="ado-run-progress" href="#issue-runs" hidden>ジョブの割り当てと履歴へ</a>
+  </form>
+ <form class="integration-form" id="ado-credential-form"><h4>選択したプロジェクトの認証</h4>
+  <p id="ado-credential-status" class="history-status" role="status"></p>
+  <label>Azure DevOps PAT<input id="ado-pat" type="password" autocomplete="off" maxlength="256" required></label>
+  <button>PATを確認して保存</button>
+  <button id="ado-reuse-pat" type="button" hidden>保存済みPATを使う</button>
+ </form>
+ </section>
+</section></main>
+<script>
+const el=id=>document.getElementById(id);
+const tbody=el('nodes').tBodies[0], resultBody=el('results').tBodies[0];
+const nodeJobBody=el('node-activity').querySelector('tbody');
+const timelineBody=el('timeline-table').tBodies[0], timelinePageSize=25;
+let token='',timer,session=0,timeline=null,nodeNames=new Map(),issueJump=null;
+const openIssueRuns=new Set();
+const gib=n=>n==null?'未取得':(n/1073741824).toFixed(1)+' GiB';
+function timeLabel(value) {
+ if(!value) return '未取得';
+ const date=new Date(value);
+ return Number.isNaN(date.getTime())?'未取得':date.toLocaleString('ja-JP');
+}
+const statusLabels={succeeded:'成功',failed:'失敗',cancelled:'キャンセル',
+ expired:'期限切れ',running:'実行中',pending:'待機中',deferred:'利用枠の回復待ち',
+ online:'オンライン',offline:'オフライン',waiting:'未投入',blocked:'停止中'};
+const jobKinds={workspace:'ワークスペース確認',review:'コードレビュー',
+ diff_review:'PR差分レビュー',compose:'Composeチェック',inference:'GPU推論'};
+const failureReasons={quota_limit:'Claudeの5時間枠',provider_error:'モデル実行エラー',
+ timeout:'実行タイムアウト',lease_timeout:'実行枠の期限切れ'};
+const eventClock=new Intl.DateTimeFormat('ja-JP',{year:'numeric',month:'2-digit',day:'2-digit',
+ hour:'2-digit',minute:'2-digit',second:'2-digit',fractionalSecondDigits:3,timeZoneName:'short'});
+function cells(row,values) {
+ const labels=Array.from(row.closest('table').tHead.rows[0].cells,th=>th.textContent);
+ values.forEach((value,index)=>{
+  const cell=row.insertCell();
+  cell.dataset.label=labels[index];
+  if(value instanceof Node) cell.appendChild(value);
+  else cell.textContent=value;
+ });
+}
+function pill(text,style) {
+ const label=document.createElement('span');
+ label.className='pill '+style;
+ label.textContent=text;
+ return label;
+}
+function jobStatus(status) {
+ const styles={succeeded:'ok',failed:'bad',expired:'bad',running:'queue',pending:'queue',deferred:'queue',online:'ok',offline:'bad',blocked:'bad'};
+ return pill(statusLabels[status]??'不明',styles[status]??'neutral');
+}
+function hideData(){
+ resetReviewReport();
+ for(const id of ['verification','node-panel','node-activity','cluster-activity','recent-checks','review-jobs','compose-jobs','inference-jobs','timeline','issue-runs']) el(id).hidden=true;
+ tbody.replaceChildren();resultBody.replaceChildren();nodeJobBody.replaceChildren();el('issue-list').replaceChildren();
+ el('verification-list').replaceChildren();
+ for(const id of ['review-jobs','compose-jobs','inference-jobs']) el(id).querySelector('tbody').replaceChildren();
+ for(const id of ['online','offline','running','pending']) el(id).textContent='';
+}
+function outcome(title,status,evidence,action){
+ const card=document.createElement('li'), heading=document.createElement('h3');
+ const detail=document.createElement('p');
+ card.className='outcome';heading.textContent=title;detail.className='outcome-evidence';
+ detail.textContent=evidence;
+ card.append(heading,status,detail);
+ if(action)card.append(action);
+ return card;
+}
+function latestRecorded(entries,field){
+ return entries.reduce((latest,entry)=>!latest||Date.parse(entry[field])>Date.parse(latest[field])?entry:latest,null);
+}
+function issueOutcome(run){
+ const states=Object.values(run.states);
+ const successes=states.filter(status=>status==='succeeded').length;
+ const status=run.finished_at?(successes===states.length?'succeeded':'failed'):
+  states.includes('running')?'running':states.includes('deferred')?'deferred':'pending';
+ return {successes,total:states.length,status};
+}
+function renderVerification(nodes,activity){
+ const unverified=()=>pill('未確認','neutral');
+ const online=nodes.filter(node=>node.online).length;
+ const cards=[outcome('ノード通信',nodes.length?pill(online===nodes.length?'正常':online?'一部オフライン':'オフライン',online===nodes.length?'ok':'bad'):unverified(),
+  nodes.length?`オンライン ${online} / ${nodes.length} 台`:'登録済みノードなし')];
+ for(const [provider,label] of [['ado','Azure DevOps ワークフロー'],['github','GitHub ワークフロー']]){
+  const last=latestRecorded((activity.issue_runs??[]).filter(run=>run.provider===provider),'created_at');
+  if(!last){cards.push(outcome(label,unverified(),'直近の実行記録なし'));continue}
+  const {successes,total,status}=issueOutcome(last);
+  const button=document.createElement('button');
+  button.type='button';button.className='history-link';button.textContent='実行ノードと履歴';
+  button.setAttribute('aria-label',label+'の実行ノードと履歴');
+  button.dataset.historyKey='verification:'+provider;
+  button.onclick=()=>{issueJump=last.id;jumpToIssueRun()};
+  const when=last.finished_at?'完了 '+timeLabel(last.finished_at):'受付 '+timeLabel(last.created_at);
+  cards.push(outcome(label,jobStatus(status),[last.number?'#'+last.number:null,`ジョブ成功 ${successes} / ${total}`,when].filter(Boolean).join(' · '),button));
+ }
+ for(const [label,kind,entries] of [
+  ['ワークスペース確認','workspace',activity.recent],['コードレビュー','review',activity.reviews??[]],
+  ['Composeチェック','compose',activity.compose??[]],['GPU推論','inference',activity.inference??[]]
+ ]){
+  const last=latestRecorded(entries,kind==='workspace'?'finished_at':'created_at');
+  if(!last){cards.push(outcome(label,unverified(),'直近の実行記録なし'));continue}
+  const when=last.finished_at?'完了 '+timeLabel(last.finished_at):'受付 '+timeLabel(last.created_at);
+  const detail=[last.hostname??'未割り当て',when];
+  if(last.status==='deferred'&&last.retry_at)detail.push('再開予定 '+timeLabel(last.retry_at));
+  if(last.status==='failed'&&failureReasons[last.failure_reason])detail.push(failureReasons[last.failure_reason]);
+  cards.push(outcome(label,jobStatus(last.status),detail.join(' · '),jobHistoryButton(last.id,kind,'ジョブ履歴')));
+ }
+ el('verification-list').replaceChildren(...cards);
+ el('verification').hidden=false;
+}
+function clearSession(){
+ session++;clearTimeout(timer);token='';timeline=null;nodeNames.clear();openIssueRuns.clear();issueJump=null;
+ timelineBody.replaceChildren();
+ el('timeline-title').textContent='';el('timeline-status').textContent='';
+ hideData();el('logout').hidden=true;el('login').hidden=false;
+}
+function renderActivity(activity){
+ el('pending').textContent=activity.active_by_node.reduce((total,entry)=>total+entry.pending,0);
+ resultBody.replaceChildren();
+ for(const check of activity.recent){
+  const row=resultBody.insertRow();
+  cells(row,[jobHistoryButton(check.id,'workspace',check.hostname??'未割り当て'),jobStatus(check.status),
+   gib(check.available_bytes),timeLabel(check.finished_at)]);
+ }
+ el('results').hidden=!activity.recent.length;
+ el('no-checks').hidden=!!activity.recent.length;
+ el('cluster-activity').hidden=false;
+ el('recent-checks').hidden=false;
+ renderWorkerJobs('review-jobs','review',activity.reviews??[]);
+ renderWorkerJobs('compose-jobs','compose',activity.compose??[]);
+ renderWorkerJobs('inference-jobs','inference',activity.inference??[]);
+ renderIssueRuns(activity.issue_runs??[]);
+}
+function renderIssueRuns(runs){
+ const list=el('issue-list');
+ list.replaceChildren();
+ const visible=new Set(runs.map(run=>run.id));
+ for(const id of openIssueRuns)if(!visible.has(id))openIssueRuns.delete(id);
+ for(const run of runs){
+  const details=document.createElement('details'), summary=document.createElement('summary');
+  const title=document.createElement('strong'), description=document.createElement('small');
+  details.className='issue-run';
+  details.open=openIssueRuns.has(run.id);
+  details.ontoggle=()=>{
+   if(details.isConnected){if(details.open)openIssueRuns.add(run.id);else openIssueRuns.delete(run.id)}
+  };
+  summary.dataset.historyKey='issue:'+run.id;
+  const provider={github:'GitHub Issue',ado:'Azure DevOps Work Item'};
+  title.textContent=run.number?`${provider[run.provider]} #${run.number}`:'Issueの実行';
+  const {successes,total,status}=issueOutcome(run);
+  description.textContent=`成功 ${successes} / ${total} · 受付 ${timeLabel(run.created_at)} · #${run.id.slice(0,8)}`;
+  summary.title=run.id;
+  summary.append(title,jobStatus(status),description);
+  const jobs=document.createElement('ul');
+  jobs.className='job-list';
+  for(const [step,job] of Object.entries(run.jobs)){
+   const item=document.createElement('li'), heading=document.createElement('div'), info=document.createElement('small');
+   heading.className='job-title';
+   heading.append(jobHistoryButton(job.id,job.kind==='review'?'diff_review':job.kind),jobStatus(run.states[step]));
+   info.textContent=nodeNames.get(job.node_id)??job.node_id??'未割り当て';
+   item.append(heading,info);
+   jobs.append(item);
+  }
+  details.append(summary,jobs);
+  list.append(details);
+ }
+ el('issue-runs').hidden=!runs.length;
+}
+function jumpToIssueRun(){
+ if(!issueJump)return;
+ const summary=Array.from(el('issue-list').querySelectorAll('summary'))
+  .find(item=>item.dataset.historyKey==='issue:'+issueJump);
+ if(!summary)return;
+ issueJump=null;summary.parentElement.open=true;summary.focus();summary.scrollIntoView({block:'nearest'});
+}
+function renderWorkerJobs(id,kind,jobs){
+ const section=el(id), tableBody=section.querySelector('tbody');
+ tableBody.replaceChildren();
+ for(const job of jobs){
+  const row=tableBody.insertRow();
+  const state=document.createElement('div');
+  state.appendChild(jobStatus(job.status));
+  if(job.status==='deferred'||(job.status==='failed'&&job.failure_reason)){
+   const details=document.createElement('small');
+   details.textContent=job.status==='deferred'
+    ? '再開予定 '+timeLabel(job.retry_at)
+    : failureReasons[job.failure_reason]??'処理に失敗しました';
+   state.appendChild(details);
+  }
+  cells(row,[jobHistoryButton(job.id,kind,job.id),job.hostname??'未割り当て',state,timeLabel(job.created_at)]);
+ }
+ section.hidden=!jobs.length;
+}
+function jobList(jobs,online){
+ const list=document.createElement('ul');
+ list.className='job-list';
+ for(const job of jobs){
+  const item=document.createElement('li'), title=document.createElement('div');
+  title.className='job-title';
+  const state=job.status==='running'&&!online ? pill('割り当て中','queue') : jobStatus(job.status);
+  title.append(jobHistoryButton(job.id,job.kind),state);
+  const details=document.createElement('small');
+  const when=job.ended_at ? timeLabel(job.ended_at) : job.retry_at ? '再開予定 '+timeLabel(job.retry_at) : '受付 '+timeLabel(job.created_at);
+  details.textContent=`${when} · #${job.id.slice(0,8)}`;
+  details.title=job.id;
+  item.append(title,details);
+  list.appendChild(item);
+ }
+ return list;
+}
+function renderNodeActivity(nodes,activity){
+ const jobsByNode=new Map(), pendingByNode=new Map(activity.active_by_node.map(entry=>[entry.node_id,entry.pending]));
+ for(const job of activity.node_jobs){
+  if(!jobsByNode.has(job.node_id)) jobsByNode.set(job.node_id,[]);
+  jobsByNode.get(job.node_id).push(job);
+ }
+ nodeJobBody.replaceChildren();
+ let running=0;
+ for(const node of nodes){
+  const {hostname,node_id}=node.identity;
+  const jobs=jobsByNode.get(node_id)??[];
+  const current=jobs.filter(job=>!job.ended_at), recent=jobs.filter(job=>job.ended_at);
+  if(node.online) running+=current.filter(job=>job.status==='running').length;
+  const pending=pendingByNode.get(node_id)??0, work=document.createElement('div');
+  if(current.length) work.appendChild(jobList(current,node.online));
+  if(pending){
+   const queue=pill(`ワークスペース待機 ${pending}件`,'queue');
+   queue.classList.add('queue-summary');
+   work.appendChild(queue);
+  }
+  if(!current.length&&!pending) work.appendChild(pill(node.online?'アイドル':'利用不可','neutral'));
+  const row=nodeJobBody.insertRow();
+  cells(row,[historyButton(hostname,hostname+'の履歴',{node_id},'node:'+node_id),pill(node.online?'オンライン':'オフライン',node.online?'ok':'bad'),
+   work,recent.length?jobList(recent,node.online):'まだありません']);
+ }
+ el('running').textContent=running;
+ el('node-activity').hidden=!nodes.length;
+}
+function historyButton(label,title,filter,key){
+ const button=document.createElement('button');
+ button.type='button';
+ button.className='history-link';
+ button.textContent=label;
+ button.setAttribute('aria-label',title+'を表示');
+ button.setAttribute('aria-controls','timeline');
+ button.dataset.historyKey=key;
+ button.onclick=()=>openTimeline(title,filter,button);
+ return button;
+}
+function jobHistoryButton(id,kind,label=jobKinds[kind]??kind){
+ const eventKind=kind==='diff_review'?'review':kind;
+ const title=`${jobKinds[kind]??kind} #${id.slice(0,8)} の履歴`;
+ const button=historyButton(label,title,{job_id:id,kind:eventKind},`${eventKind}:${id}`);
+ button.title=id;
+ return button;
+}
+function historyFocus(button){
+ const key=button?.dataset?.historyKey, section=button?.closest('section');
+ return key&&section?{key,section:section.id}:null;
+}
+function restoreHistoryFocus(target){
+ if(!target)return;
+ const section=el(target.section);
+ Array.from(section.querySelectorAll('[data-history-key]'))
+  .find(button=>button.dataset.historyKey===target.key)?.focus({preventScroll:true});
+}
+function openTimeline(title,filter,button){
+ const origin=historyFocus(button);
+ const returnTo=origin?.section==='timeline'?timeline?.returnTo:origin;
+ resetReviewReport();
+ timeline={filter,returnTo,events:[],loaded:false,loading:false,hasOlder:false};
+ el('review-report').hidden=!(filter.kind==='review'&&filter.job_id);
+ timelineBody.replaceChildren();
+ el('timeline-table').hidden=true;
+ el('timeline-more').hidden=true;
+ el('timeline-title').textContent=title;
+ el('timeline-status').textContent='履歴を取得しています。';
+ el('timeline').hidden=false;
+ el('timeline-title').focus();
+ void loadTimeline(timeline);
+}
+function closeTimeline(){
+ const returnTo=timeline?.returnTo;
+ resetReviewReport();
+ timeline=null;
+ el('timeline').hidden=true;
+ timelineBody.replaceChildren();
+ restoreHistoryFocus(returnTo);
+}
+function resetReviewReport(){
+ el('review-report').open=false;
+ el('review-report-status').textContent='';
+ el('review-report-body').replaceChildren();
+ if(timeline){timeline.reportRequest=null;timeline.reportSignature=null}
+}
+function renderReviewReport(report){
+ const body=el('review-report-body'), summary=document.createElement('p');
+ summary.textContent=report.summary;
+ const count=document.createElement('p');count.textContent=`レビュー指摘 ${report.findings.length}件`;
+ body.replaceChildren(summary,count);
+ if(report.findings.length){
+  const list=document.createElement('ol');
+  const severity={critical:'重大',high:'高',medium:'中',low:'低'};
+  for(const finding of report.findings){
+   const item=document.createElement('li'),heading=document.createElement('strong');
+   heading.textContent=`${severity[finding.severity]} · ${finding.path}:${finding.line} (${finding.side==='head'?'変更後':'変更前'})`;
+   item.append(heading,document.createElement('br'),document.createTextNode(finding.evidence));
+   list.append(item);
+  }
+  body.append(list);
+ }
+ if(report.limitations.length){
+  const label=document.createElement('p'),list=document.createElement('ul');label.textContent='レビュー範囲の制限';
+  for(const limitation of report.limitations){const item=document.createElement('li');item.textContent=limitation;list.append(item)}
+  body.append(label,list);
+ }
+}
+async function loadReviewReport(state){
+ if(!state||state.reportRequest||!el('review-report').open)return;
+ const request={},status=el('review-report-status'),body=el('review-report-body');
+ const current=()=>timeline===state&&state.reportRequest===request&&el('review-report').open;
+ state.reportRequest=request;
+ try{
+  const result=await fetch('/v1/integrations/reviews/'+encodeURIComponent(state.filter.job_id),integrationRequest());
+  if(!current())return;
+  if(result.status===401){
+   body.replaceChildren();status.textContent='結果を閲覧するには、SSH認証で連携設定を開いてください。';return;
+  }
+  if(!result.ok)throw Error();
+  const data=await result.json();
+  if(!current())return;
+  if(data.report){
+   const signature=JSON.stringify(data.report);
+   status.textContent='';
+   if(!body.hasChildNodes()||state.reportSignature!==signature)renderReviewReport(data.report);
+   state.reportSignature=signature;
+   return;
+  }
+  body.replaceChildren();
+  status.textContent=data.status==='succeeded'?'このジョブには構造化されたレビュー指摘がありません。':
+   `レビュー状態 · ${statusLabels[data.status]??'不明'}`;
+ }catch{if(current()){body.replaceChildren();status.textContent='レビュー結果を取得できません。'}}
+ finally{if(state.reportRequest===request)state.reportRequest=null}
+}
+function elapsed(event,previous){
+ if(!previous)return '—';
+ const milliseconds=Date.parse(event.occurred_at)-Date.parse(previous.occurred_at);
+ if(!Number.isFinite(milliseconds)||milliseconds<0)return '—';
+ let label;
+ if(previous.status==='pending'&&event.status==='running')label='待機';
+ if(previous.status==='running'){
+  if(event.status==='expired')label='期限切れの検知まで';
+  else if(['succeeded','failed','cancelled','deferred'].includes(event.status))label='実行';
+ }
+ if(previous.status==='deferred'&&event.status==='pending')label='利用枠待ち';
+ if(!label)return '—';
+ if(milliseconds<1000)return `${label} ${milliseconds} ms`;
+ const seconds=milliseconds/1000;
+ if(seconds<60)return `${label} ${seconds.toFixed(1)} 秒`;
+ const minutes=Math.floor(seconds/60);
+ return `${label} ${minutes} 分 ${Math.floor(seconds%60)} 秒`;
+}
+function eventDetail(event,filter){
+ const detail=document.createElement('div');
+ if(filter.job_id){
+  const name=nodeNames.get(event.node_id);
+  if(name)detail.append(historyButton(name,name+'の履歴',{node_id:event.node_id},'node:'+event.node_id));
+  else detail.textContent=event.node_id??'未割り当て';
+ }else if(event.job_id){
+  detail.append(jobHistoryButton(event.job_id,event.kind,`${jobKinds[event.kind]??event.kind} #${event.job_id.slice(0,8)}`));
+ }else detail.textContent=nodeNames.get(event.node_id)??event.node_id??'—';
+ if(event.reason||event.retry_at){
+  const note=document.createElement('small');
+  const reason=failureReasons[event.reason];
+  note.textContent=[reason,event.status==='deferred'&&event.retry_at?'再開予定 '+timeLabel(event.retry_at):null].filter(Boolean).join(' · ');
+  detail.append(note);
+ }
+ return detail;
+}
+function renderTimeline(state){
+ const focus=historyFocus(document.activeElement);
+ timelineBody.replaceChildren();
+ state.events.forEach((event,index)=>{
+  const time=document.createElement('time'), date=new Date(event.occurred_at);
+  time.dateTime=event.occurred_at;
+  time.textContent=Number.isNaN(date.getTime())?'未取得':eventClock.format(date);
+  cells(timelineBody.insertRow(),[time,jobStatus(event.status),eventDetail(event,state.filter),
+   state.filter.job_id?elapsed(event,state.events[index+1]):'—']);
+ });
+ el('timeline-table').hidden=!state.events.length;
+ el('timeline-more').hidden=!state.hasOlder;
+ restoreHistoryFocus(focus);
+}
+function requestOptions(){
+ return {headers:token?{Authorization:'Bearer '+token}:{},cache:'no-store',signal:AbortSignal.timeout(8000)};
+}
+function setTimelineStatus(message){
+ if(el('timeline-status').textContent!==message)el('timeline-status').textContent=message;
+}
+async function loadTimeline(state,older=false){
+ if(state.loading)return;
+ state.loading=true;
+ el('timeline-more').disabled=true;
+ try{
+  const params=new URLSearchParams({...state.filter,limit:String(timelinePageSize+1)});
+  if(older)params.set('before_id',String(state.events.at(-1).id));
+  const response=await fetch('/v1/events?'+params,requestOptions());
+  if(timeline!==state)return;
+  if(response.status===401){clearSession();el('status').textContent='閲覧用トークンを確認してください。';return}
+  if(!response.ok)throw Error();
+  const result=await response.json();
+  if(timeline!==state)return;
+  const entries=result.slice(0,timelinePageSize);
+  if(!state.loaded||!state.events.length||older||entries.at(-1)?.id>state.events[0]?.id){
+   state.events=older?[...state.events,...entries]:entries;
+   state.hasOlder=result.length>timelinePageSize;
+   state.loaded=true;
+   renderTimeline(state);
+  }else{
+   const known=new Set(state.events.map(entry=>entry.id));
+   const latest=entries.filter(entry=>!known.has(entry.id));
+   if(latest.length){state.events=[...latest,...state.events].sort((a,b)=>b.id-a.id);renderTimeline(state)}
+  }
+  setTimelineStatus(state.events.length?'':'記録された履歴はありません。');
+ }catch{
+  if(timeline===state)setTimelineStatus('履歴を取得できません。自動で再試行します。');
+ }finally{
+  if(timeline===state){state.loading=false;el('timeline-more').disabled=false}
+ }
+}
+async function refresh(epoch){
+ let error='Controllerに接続できません。再試行しています。';
+ try{
+  const responses=await Promise.all([fetch('/v1/nodes',requestOptions()),fetch('/v1/activity',requestOptions())]);
+  if(epoch!==session)return;
+  if(responses.some(res=>res.status===401)){clearSession();el('status').textContent='閲覧用トークンを確認してください。';return}
+  if(responses.some(res=>!res.ok)){
+   error='Controllerがエラーを返しました。再試行しています。';
+   throw Error();
+  }
+  error='ダッシュボードのデータを表示できません。再試行しています。';
+  const [nodes,activity]=await Promise.all(responses.map(res=>res.json()));
+  if(epoch!==session)return;
+  const focus=historyFocus(document.activeElement);
+  nodeNames=new Map(nodes.map(node=>[node.identity.node_id,node.identity.hostname]));
+  renderVerification(nodes,activity);
+  renderActivity(activity);
+  renderNodeActivity(nodes,activity);
+  restoreHistoryFocus(focus);
+  jumpToIssueRun();
+  if(timeline){el('timeline').hidden=false;void loadTimeline(timeline);void loadReviewReport(timeline)}
+  const online=nodes.filter(node=>node.online).length;
+  el('online').textContent=online;
+  el('offline').textContent=nodes.length-online;
+  tbody.replaceChildren();
+  for(const n of nodes){
+   const row=tbody.insertRow(), h=n.hardware;
+   const gpu=h.gpus==null?'未取得 ('+h.gpu_probe+')':h.gpus.map(g=>[g.vendor,g.model].filter(Boolean).join(' ')||g.device_id).join(', ')||'検出なし';
+   cells(row,[n.identity.hostname,h.logical_cores??'未取得',
+    gib(n.snapshot.memory_available_bytes)+' / '+gib(h.memory_total_bytes),gpu,
+    n.runtimes.map(r=>r.name+' · '+(r.version??r.presence)).join(', '),timeLabel(n.last_seen)]);
+   const id=document.createElement('small');id.textContent=n.identity.node_id;row.cells[0].appendChild(id);
+  }
+  el('node-panel').hidden=!nodes.length;
+  el('status').textContent=nodes.length?'最終更新 '+new Date().toLocaleTimeString('ja-JP'):'登録済みノードはありません。';
+ }catch{if(epoch!==session)return;hideData();el('status').textContent=error}
+ timer=setTimeout(()=>refresh(epoch),5000);
+}
+el('login').onsubmit=e=>{
+ e.preventDefault();
+ const entered=el('token').value.trim();
+ if(!/^[\x21-\x7e]+$/.test(entered)){
+  el('status').textContent='有効な閲覧用トークンを入力してください。';
+  return;
+ }
+ clearSession();
+ token=entered;
+ el('token').value='';
+ el('login').hidden=true;
+ el('logout').hidden=false;
+ el('status').textContent='接続しています。';
+ refresh(session);
+};
+el('logout').onclick=()=>{clearSession();el('status').textContent='切断しました。'};
+el('timeline-close').onclick=closeTimeline;
+el('timeline-more').onclick=()=>{if(timeline?.hasOlder)void loadTimeline(timeline,true)};
+el('review-report').ontoggle=()=>{
+ if(el('review-report').open){el('review-report-status').textContent='レビュー結果を取得しています。';void loadReviewReport(timeline)}
+ else resetReviewReport();
+};
+let integrationActive=false,integrationSession=0;
+const integrationForms={github:el('github-settings'),ado:el('ado-settings')};
+const adoCredentialForm=el('ado-credential-form');
+const adoProjectSelect=el('ado-project'),adoRunForm=el('ado-run-form');
+let adoProjects=new Map(),adoRunning=false,adoSaving=false;
+function integrationRequest(timeout=8000){
+ return {credentials:'same-origin',cache:'no-store',signal:AbortSignal.timeout(timeout)};
+}
+function closeIntegration(message=''){
+ resetReviewReport();
+ integrationSession++;integrationActive=false;
+ el('integration-locked').hidden=false;
+ el('integration-editor').hidden=true;el('integration-logout').hidden=true;
+ el('ado-operations').hidden=true;adoCredentialForm.reset();adoRunForm.reset();adoProjects.clear();
+ adoRunning=false;adoSaving=false;el('ado-run-status').textContent='';el('ado-run-progress').hidden=true;
+ for(const form of Object.values(integrationForms)){form.reset();form.querySelector('button').disabled=false}
+ el('integration-status').textContent=message;
+}
+async function openIntegration(){
+ const epoch=++integrationSession;
+ const fragment=location.hash;
+ try{
+  if(fragment.startsWith('#settings=')){
+   history.replaceState(null,'',location.pathname+location.search+'#integrations');
+   el('integrations').scrollIntoView({block:'start'});
+   const ticket=fragment.slice('#settings='.length);
+   const response=await fetch('/v1/integrations/session',{
+    ...integrationRequest(),method:'POST',headers:{'Content-Type':'application/json'},body:JSON.stringify({ticket})
+   });
+   if(epoch!==integrationSession)return;
+   if(!response.ok){closeIntegration('設定を開き直してください。');return}
+  }
+  const response=await fetch('/v1/integrations',integrationRequest());
+  if(epoch!==integrationSession)return;
+  if(response.status===401)return;
+  if(!response.ok)throw Error();
+  const profiles=await response.json();
+  if(epoch!==integrationSession)return;
+  for(const [provider,form] of Object.entries(integrationForms)){
+   for(const field of ['repository','organization','project','effort']){
+    const input=form.elements.namedItem(field);
+    if(input)input.value=profiles[provider]?.[field]??(field==='effort'?'low':'');
+   }
+  }
+  integrationActive=true;el('integration-locked').hidden=true;
+  el('integration-editor').hidden=false;el('integration-logout').hidden=false;
+  el('integration-status').textContent='';
+  void refreshAdoProjects(epoch);
+ }catch{if(epoch===integrationSession)closeIntegration('連携設定を取得できません。')}
+}
+for(const [provider,form] of Object.entries(integrationForms))form.onsubmit=async event=>{
+ event.preventDefault();
+ if(!integrationActive)return;
+ const epoch=integrationSession, button=form.querySelector('button');
+ const profile=Object.fromEntries(new FormData(form));
+ for(const field of Object.keys(profile))profile[field]=profile[field].trim();
+ profile.provider=provider;
+ button.disabled=true;
+ try{
+  const response=await fetch('/v1/integrations/'+provider,{
+   ...integrationRequest(),method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify(profile)
+  });
+  if(epoch!==integrationSession)return;
+  if(response.status===401){closeIntegration('設定を開き直してください。');return}
+  if(response.status===422){el('integration-status').textContent='リポジトリまたはプロジェクトの入力を確認してください。';return}
+  if(!response.ok)throw Error();
+  el('integration-status').textContent=(provider==='github'?'GitHub':'Azure DevOps')+'の設定を保存しました。';
+  if(provider==='ado')void refreshAdoProjects(epoch);
+ }catch{if(epoch===integrationSession)el('integration-status').textContent='連携設定を保存できません。'}
+ finally{if(epoch===integrationSession)button.disabled=false}
+};
+function renderAdoControls(){
+ const project=adoProjects.get(adoProjectSelect.value);
+ adoProjectSelect.disabled=adoRunning||adoSaving;
+ adoRunForm.querySelector('button').disabled=!project?.configured||adoRunning||adoSaving;
+ adoCredentialForm.querySelector('button').disabled=!project||adoRunning||adoSaving;
+ const reuse=el('ado-reuse-pat');
+ reuse.hidden=!project?.can_reuse||project.configured;
+ reuse.disabled=adoRunning||adoSaving;
+ el('ado-credential-status').textContent=project?.configured?'設定済み':'未設定';
+ el('ado-readiness').textContent=project?.configured?'PAT登録済み · Work Itemを指定できます。':'このプロジェクトで実行するには、読み取りPATの登録が必要です。';
+}
+adoProjectSelect.onchange=()=>{
+ adoCredentialForm.reset();
+ el('ado-run-status').textContent='';el('ado-run-progress').hidden=true;
+ renderAdoControls();
+};
+async function refreshAdoProjects(epoch){
+ try{
+  const response=await fetch('/v1/integrations/ado/projects',integrationRequest());
+  if(epoch!==integrationSession)return;
+  if(response.status===401){closeIntegration('設定を開き直してください。');return}
+  if(!response.ok)throw Error();
+  const projects=await response.json();
+  if(epoch!==integrationSession)return;
+  const selected=adoProjectSelect.value;
+  adoProjects=new Map(projects.map(project=>[project.scope,project]));
+  adoProjectSelect.replaceChildren(...projects.map(({scope,profile})=>
+   new Option(`${profile.organization}/${profile.project} · ${profile.repository}`,scope)));
+  if(adoProjects.has(selected))adoProjectSelect.value=selected;
+  else if(selected)adoProjectSelect.onchange();
+  el('ado-operations').hidden=!projects.length;
+  renderAdoControls();
+ }catch{if(epoch===integrationSession)el('integration-status').textContent='ADOの実行対象を取得できません。'}
+}
+function adoCredentialMessage(detail){
+ if(detail?.code==='invalid_pat')return 'PATの形式を確認してください。発行画面でコピーした値を入力します。';
+ if(detail?.code!=='ado_scope')return 'ADOの読み取りを確認できませんでした。';
+ const area=detail.area==='code'?'Code':'Work Items';
+ switch(detail.upstream_status){
+  case 401:return 'ADOがPATを認証できませんでした（401）。発行先の組織と有効期限を確認してください。';
+  case 403:return area+'の読み取りが拒否されました（403）。PATの読み取り権限とADOでのアクセス権を確認してください。';
+  case 404:return area+'の接続先が見つからないか、アクセスできません（404）。ReposのURLと設定を確認してください。';
+  default:return area+'の読み取りを確認できませんでした。ADOの接続先とアクセス権を確認してください。';
+ }
+}
+async function saveAdoCredential(pat){
+ if(!integrationActive)return;
+ const epoch=integrationSession, scope=adoProjectSelect.value;
+ const project=adoProjects.get(scope), reuse=pat===undefined;
+ if(!project||adoSaving||adoRunning||(reuse&&(!project.can_reuse||project.configured)))return;
+ el('ado-pat').value='';adoSaving=true;renderAdoControls();
+ el('ado-credential-status').textContent='ADOの読み取り権限を確認しています。';
+ let message='ADOの認証情報を保存できません。';
+ try{
+  const path=`/v1/integrations/ado/projects/${scope}/credential`;
+  const options=integrationRequest(35000);
+  const response=await fetch(reuse?path+'/reuse':path,reuse?{...options,method:'POST'}:{
+   ...options,method:'PUT',headers:{'Content-Type':'application/json'},body:JSON.stringify({pat})});
+  if(epoch!==integrationSession)return;
+  if(response.status===401){closeIntegration('設定を開き直してください。');return}
+  if(response.status===404||response.status===409){
+   message='接続先またはPATの登録状況が変わりました。';await refreshAdoProjects(epoch);return;
+  }
+  if(response.status===422||response.status===502){
+   const payload=await response.json().catch(()=>null);
+   message=adoCredentialMessage(payload?.detail);
+   return;
+  }
+  if(!response.ok)throw Error();
+  project.configured=true;project.can_reuse=false;
+  message=reuse?'保存済みPATを登録しました · ADOの読み取りを確認しました。':'設定済み · ADOの読み取りを確認しました。';
+  await refreshAdoProjects(epoch);
+ }catch{}finally{
+  if(epoch===integrationSession){
+   adoSaving=false;renderAdoControls();
+   if(scope===adoProjectSelect.value)el('ado-credential-status').textContent=message;
+  }
+ }
+}
+adoCredentialForm.onsubmit=event=>{
+ event.preventDefault();void saveAdoCredential(el('ado-pat').value.trim());
+};
+el('ado-reuse-pat').onclick=()=>void saveAdoCredential();
+adoRunForm.onsubmit=async event=>{
+ event.preventDefault();
+ const scope=adoProjectSelect.value,epoch=integrationSession;
+ if(!integrationActive||!adoProjects.get(scope)?.configured||adoRunning||adoSaving)return;
+ const status=el('ado-run-status'),progress=el('ado-run-progress');
+ const url=el('ado-work-item').value.trim();
+ adoRunning=true;renderAdoControls();progress.hidden=true;
+ status.textContent='Work Itemと固定コミットの差分を確認しています。';
+ try{
+  const response=await fetch('/v1/integrations/ado/runs',{
+   ...integrationRequest(100000),method:'POST',headers:{'Content-Type':'application/json'},
+   body:JSON.stringify({scope,url})
+  });
+  if(epoch!==integrationSession)return;
+  if(response.status===401){closeIntegration('設定を開き直してください。');return}
+  if(response.ok){
+   const {run_id}=await response.json();
+   if(epoch!==integrationSession)return;
+   status.textContent=`実行を受け付けました · ${run_id}`;
+   progress.dataset.runId=run_id;progress.hidden=false;
+   return;
+  }
+  const {detail}=await response.json().catch(()=>({}));
+  if(epoch!==integrationSession)return;
+  const messages={404:'ADOの接続先を選び直してください。',409:'選択したプロジェクトの設定とPATを確認してください。',
+   422:'Work Itemのプロジェクト、PR、固定コミット、レビュー対象の差分を確認してください。',
+   429:'別のADO実行を準備中です。少し待って再試行してください。',
+   502:'ADOからレビュー対象を読み取れません。PATの権限とPRの参照先を確認してください。',
+   503:'レビュー担当またはオンラインノードを利用できません。'};
+  status.textContent=detail?.upstream_status===401?'ADOのPATが無効です。登録し直してください。':
+   messages[response.status]??'Work Itemを実行できませんでした。';
+ }catch{if(epoch===integrationSession)status.textContent='受付を確認できませんでした。同じ内容で再試行できます。'}
+ finally{if(epoch===integrationSession){adoRunning=false;renderAdoControls()}}
+};
+el('ado-run-progress').onclick=event=>{
+ event.preventDefault();issueJump=event.currentTarget.dataset.runId;jumpToIssueRun();
+};
+el('integration-logout').onclick=async ()=>{
+ const button=el('integration-logout'), epoch=integrationSession;
+ button.disabled=true;
+ try{
+  const response=await fetch('/v1/integrations/session',{...integrationRequest(),method:'DELETE'});
+  if(epoch!==integrationSession)return;
+  if(!response.ok)throw Error();
+  closeIntegration('設定操作を終了しました。');
+ }catch{if(epoch===integrationSession)el('integration-status').textContent='設定操作を終了できません。'}
+ finally{button.disabled=false}
+};
+void openIntegration();
+addEventListener('hashchange',()=>{if(location.hash.startsWith('#settings='))void openIntegration()});
+fetch('/v1/dashboard-access',{cache:'no-store',signal:AbortSignal.timeout(5000)}).then(async response=>{
+ if(response.ok && (await response.json()).local && session===0){
+  el('login').hidden=true;
+  refresh(session);
+ }
+}).catch(()=>{});
+</script></body></html>
