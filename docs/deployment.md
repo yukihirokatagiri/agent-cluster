@@ -55,6 +55,8 @@ The Controller records job and node events in PostgreSQL. The read-only `GET /v1
 
 A `running` event records the moment the worker successfully claims the job. Job submissions, claims, results, cancellations, and quota deferrals are recorded atomically with the job update. The Controller periodically records expired leases, jobs eligible to retry, and heartbeat-based changes in node availability. Time-driven events record when the Controller detected the change. A timed-out workspace attempt can return to the queue. An expired model attempt keeps its existing expiry behavior. Events start at deployment and the Controller records the initial observed state of existing nodes.
 
+The Controller keeps idle HTTPS connections for 75 seconds and the clients drop theirs after 2 seconds. With both at the library default of 5 seconds, an agent reporting every 5 seconds could hit a connection being closed and log `Controller request failed (RemoteProtocolError)`. These settings are meant to avoid that one cause, and redeploying the Controller alone is expected to help older agents too. They do not rule out other communication failures, such as a network interruption, a restarting Controller or a proxy with a shorter idle timeout, so agents still need their retries.
+
 Back up and verify PostgreSQL before deploying the Controller. The event log uses schema v10 and integration settings use schema v11. A prior Controller requires a database on its matching schema to restart.
 
 ### Configure issue integrations

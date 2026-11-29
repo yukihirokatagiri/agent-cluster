@@ -55,6 +55,10 @@ from agentcluster.registry import EventKind, Registry
 from agentcluster.settings_session import COOKIE_NAME, SESSION_SECONDS, SettingsSessions
 from agentcluster.workflow import IssueRunRequest, Workflow
 
+# Longer than any agent's interval or retry delay, so the client side is the one
+# that normally closes an idle connection. This also helps agents not yet updated.
+KEEP_ALIVE_SECONDS = 75
+
 type Digest = Annotated[str, Field(pattern=r"^[a-f0-9]{64}$")]
 
 
@@ -878,6 +882,7 @@ def main() -> None:
         ssl_keyfile=args.key,
         proxy_headers=False,
         access_log=False,
+        timeout_keep_alive=KEEP_ALIVE_SECONDS,
     )
 
 
