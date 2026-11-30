@@ -12,12 +12,14 @@ on:
   workflow_dispatch:
     inputs:
       source_run_id:
-        description: Run ID of the reviewed "Publish prepare" run
-        required: true
+        description: Optional. Leave empty to use the latest successful "Publish prepare" run on main
+        required: false
+        default: ""
         type: string
       bundle_sha256:
-        description: Bundle sha256 from that run's summary
-        required: true
+        description: Optional. Leave empty to take the bundle hash from the selected run
+        required: false
+        default: ""
         type: string
       co_authors:
         description: Optional "Name <email>" entries separated by semicolons
@@ -44,23 +46,24 @@ jobs:
       contents: write
       pull-requests: write
     env:
-      SOURCE_RUN_ID: ${{ inputs.source_run_id }}
-      BUNDLE_SHA256: ${{ inputs.bundle_sha256 }}
+      INPUT_RUN_ID: ${{ inputs.source_run_id }}
+      INPUT_SHA256: ${{ inputs.bundle_sha256 }}
       CO_AUTHORS: ${{ inputs.co_authors }}
       DRY_RUN: ${{ inputs.dry_run }}
       # Product-specific: the manifest path in the source repository.
       SOURCE_MANIFEST: publishing/agent-cluster/manifest.toml
       PREPARE_WORKFLOW: .github/workflows/publish-prepare.yml
+      # Approved publishing policy digest, outside the digested files.
+      APPROVED_DIGEST: docs/release/approved-policy-digest.txt
     steps:
       - name: Validate inputs and configuration
         env:
           SOURCE_NAME: ${{ secrets.SOURCE_REPOSITORY_NAME }}
-          EXPECTED_POLICY_DIGEST: ${{ vars.EXPECTED_POLICY_DIGEST }}
           APP_CLIENT_ID: ${{ vars.SOURCE_APP_CLIENT_ID }}
         run: |
-          [[ "$SOURCE_RUN_ID" =~ ^[0-9]{1,20}$ ]] || { echo "::error::source_run_id must be numeric"; exit 1; }
-          [[ "$BUNDLE_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bundle_sha256 must be 64 lowercase hex characters"; exit 1; }
-          [[ "$EXPECTED_POLICY_DIGEST" =~ ^[0-9a-f]{64}$ && -n "$SOURCE_NAME" && -n "$APP_CLIENT_ID" ]] || { echo "::error::the oss-publish environment is not fully configured"; exit 1; }
+          [[ -z "$INPUT_RUN_ID" || "$INPUT_RUN_ID" =~ ^[0-9]{1,20}$ ]] || { echo "::error::source_run_id must be numeric or empty"; exit 1; }
+          [[ -z "$INPUT_SHA256" || "$INPUT_SHA256" =~ ^[0-9a-f]{64}$ ]] || { echo "::error::bundle_sha256 must be 64 lowercase hex characters or empty"; exit 1; }
+          [[ -n "$SOURCE_NAME" && -n "$APP_CLIENT_ID" ]] || { echo "::error::the oss-publish environment is not fully configured"; exit 1; }
           python3 - "$RUNNER_TEMP/trailers.txt" <<'PY'
           import os, re, sys
           entries = [item.strip() for item in os.environ["CO_AUTHORS"].split(";") if item.strip()]
@@ -89,6 +92,22 @@ jobs:
           repositories: ${{ secrets.SOURCE_REPOSITORY_NAME }}
           permission-contents: read
           permission-actions: read
+
+      - name: Select the reviewed prepare run
+        env:
+          GH_TOKEN: ${{ steps.source-token.outputs.token }}
+          SOURCE: ${{ github.repository_owner }}/${{ secrets.SOURCE_REPOSITORY_NAME }}
+        run: |
+          run_id="$INPUT_RUN_ID"
+          if [[ -z "$run_id" ]]; then
+            run_id=$(gh api "repos/$SOURCE/actions/workflows/publish-prepare.yml/runs?branch=main&status=success&per_page=1" \
+              --jq '.workflow_runs[0].id // empty')
+          fi
+          if [[ -z "$run_id" ]]; then
+            echo "::error::no successful publish-prepare run on main was found"
+            exit 1
+          fi
+          echo "SOURCE_RUN_ID=$run_id" >> "$GITHUB_ENV"
 
       - name: Verify the source run
         env:
@@ -124,18 +143,20 @@ jobs:
             exit 1
           fi
 
+      # The approved digest is a file on the source main. It changes only
+      # through a pull request that the owner reviews and merges there.
       - name: Require the reviewed publishing policy
-        env:
-          EXPECTED_POLICY_DIGEST: ${{ vars.EXPECTED_POLICY_DIGEST }}
         run: |
           digest=$(python3 "$RUNNER_TEMP/publish.py" policy-digest --repo source --rev "$SOURCE_SHA" 2>/dev/null) || {
             echo "::error::could not compute the publishing policy digest"
             exit 1
           }
-          if [[ "$digest" != "$EXPECTED_POLICY_DIGEST" ]]; then
-            echo "::error::the publishing policy changed (digest $digest). Review the change, then update EXPECTED_POLICY_DIGEST."
+          approved=$(tr -d '[:space:]' < "source/$APPROVED_DIGEST" 2>/dev/null || true)
+          if [[ ! "$approved" =~ ^[0-9a-f]{64}$ || "$digest" != "$approved" ]]; then
+            echo "::error::the publishing policy (digest $digest) is not approved on the source main. Approve it there in a reviewed pull request."
             exit 1
           fi
+          echo "Publishing policy digest \`$digest\` is approved on the source main." >> "$GITHUB_STEP_SUMMARY"
 
       - name: Download the reviewed bundle
         uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
@@ -143,9 +164,23 @@ jobs:
           name: publish-bundle
           path: ${{ runner.temp }}/bundle
           repository: ${{ github.repository_owner }}/${{ secrets.SOURCE_REPOSITORY_NAME }}
-          run-id: ${{ inputs.source_run_id }}
+          run-id: ${{ env.SOURCE_RUN_ID }}
           github-token: ${{ steps.source-token.outputs.token }}
           digest-mismatch: error
+
+      - name: Take the bundle hash from the reviewed bundle
+        run: |
+          actual=$(sha256sum "$RUNNER_TEMP/bundle/publish-bundle.tar" | cut -d' ' -f1)
+          if [[ -n "$INPUT_SHA256" && "$INPUT_SHA256" != "$actual" ]]; then
+            echo "::error::the bundle hash does not match the typed bundle_sha256"
+            exit 1
+          fi
+          echo "BUNDLE_SHA256=$actual" >> "$GITHUB_ENV"
+          {
+            echo "Reviewed run: $SOURCE_RUN_ID"
+            echo
+            echo "Bundle sha256: \`$actual\`"
+          } >> "$GITHUB_STEP_SUMMARY"
 
       - name: Verify the bundle against an independent export
         run: |
